@@ -204,7 +204,8 @@ export default async function (input, options) {
 
   // No stored key — expose auth methods for login UI
   return {
-    auth: async () => ({
+    auth: {
+      provider: "magpie-share",
       single: true,
       methods: [{
         type: "api",
@@ -241,7 +242,7 @@ export default async function (input, options) {
           return { type: "success", key: token, refresh: token };
         },
       }],
-    }),
+    },
     config: async () => {},
   };
 }
