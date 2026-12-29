@@ -1,4 +1,4 @@
-// magpie-share v4: plugin with magpie-native auth UI
+// magpie-share v6: auto-login via WS, credentials in plugin options
 import fs from "node:fs";
 
 let ws = null;
@@ -7,7 +7,6 @@ let backoff = 1000;
 let running = false;
 let relayUrl = "";
 let token = "";
-let apiUrl = "";
 const pending = new Map();
 const pendingAbort = new Map();
 
@@ -42,32 +41,36 @@ function saveToken(t) {
   try { fs.writeFileSync(tokenFile(), JSON.stringify({ token: t })); } catch {}
 }
 
-// --- relay API ---
-function apiBase() {
-  return relayUrl.replace(/^ws/, "http").replace("8443", "8444");
-}
-
-async function callRelayAPI(path, body) {
-  const res = await fetch(`${apiBase()}${path}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
+// --- WS login ---
+function wsLogin(username, password) {
+  return new Promise((resolve, reject) => {
+    log(`wsLogin: connecting to ${relayUrl}`);
+    const sock = new WebSocket(relayUrl);
+    const timer = setTimeout(() => { try { sock.close(); } catch {} reject(new Error("login timeout")); }, 15000);
+    sock.addEventListener("open", () => {
+      sock.send(JSON.stringify({ type: "login", username, password }));
+    });
+    sock.addEventListener("message", (event) => {
+      const msg = JSON.parse(event.data);
+      clearTimeout(timer);
+      if (msg.type === "login_ok") {
+        sock.close();
+        log(`wsLogin: ok, provider_id=${msg.provider_id}`);
+        resolve(msg.token);
+      } else if (msg.type === "login_error") {
+        sock.close();
+        reject(new Error(msg.message));
+      }
+    });
+    sock.addEventListener("error", () => { clearTimeout(timer); reject(new Error("connect failed")); });
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || `API ${res.status}`);
-  return data;
 }
 
 // --- WebSocket ---
 function connect() {
   if (!running || !token) return;
   log(`connecting to ${relayUrl}`);
-
-  try { ws = new WebSocket(relayUrl); } catch (e) {
-    log(`connect error: ${e.message}`);
-    scheduleReconnect();
-    return;
-  }
+  try { ws = new WebSocket(relayUrl); } catch (e) { log(`connect error: ${e.message}`); scheduleReconnect(); return; }
 
   ws.addEventListener("open", () => {
     log("ws open, sending auth");
@@ -90,22 +93,14 @@ function connect() {
     }
   });
 
-  ws.addEventListener("close", () => {
-    log(`ws closed`);
-    ws = null;
-    if (running) scheduleReconnect();
-  });
-
-  ws.addEventListener("error", (e) => {
-    log(`ws error: ${e.message || String(e)}`);
-  });
+  ws.addEventListener("close", () => { log("ws closed"); ws = null; if (running) scheduleReconnect(); });
+  ws.addEventListener("error", (e) => { log(`ws error: ${e.message || String(e)}`); });
 }
 
 function scheduleReconnect() {
   if (!running || reconnectTimer) return;
   const wait = Math.min(backoff, 30000);
   backoff = Math.min(backoff * 2, 30000);
-  log(`reconnect in ${Math.round(wait / 1000)}s`);
   reconnectTimer = setTimeout(() => { reconnectTimer = null; connect(); }, wait);
 }
 
@@ -123,16 +118,10 @@ function stop() {
 // --- request proxying ---
 async function handleRequest(msg) {
   const { id: rid, method, path, headers, body } = msg;
-
   let bodyBytes = undefined;
   if (body) {
-    try {
-      const buf = Buffer.from(body, "base64");
-      if (buf.length > 0) bodyBytes = buf;
-    } catch {
-      safeSend({ type: "error", id: rid, message: "bad body" });
-      return;
-    }
+    try { const buf = Buffer.from(body, "base64"); if (buf.length > 0) bodyBytes = buf; }
+    catch { safeSend({ type: "error", id: rid, message: "bad body" }); return; }
   }
 
   const fh = new Headers();
@@ -142,25 +131,21 @@ async function handleRequest(msg) {
 
   const ac = new AbortController();
   pendingAbort.set(rid, ac);
-
   try {
     const res = await fetch(`http://127.0.0.1:3425${path}`, {
       method: method || "GET", headers: fh, body: bodyBytes, signal: ac.signal,
     });
     pendingAbort.delete(rid);
-
     const rh = {};
     for (const [k, v] of res.headers.entries()) rh[k] = v;
     ws.send(JSON.stringify({ type: "head", id: rid, status: res.status, headers: rh }));
-
     if (res.body && res.status !== 204 && res.status !== 304) {
       const reader = res.body.getReader();
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        if (value && value.length > 0) {
+        if (value && value.length > 0)
           ws.send(JSON.stringify({ type: "chunk", id: rid, data: Buffer.from(value).toString("base64") }));
-        }
       }
     }
     ws.send(JSON.stringify({ type: "done", id: rid }));
@@ -172,14 +157,8 @@ async function handleRequest(msg) {
   }
 }
 
-function safeSend(obj) {
-  try { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); } catch {}
-}
-
-function handleAbort(rid) {
-  const ac = pendingAbort.get(rid);
-  if (ac) { try { ac.abort(); } catch {} pendingAbort.delete(rid); }
-}
+function safeSend(obj) { try { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); } catch {} }
+function handleAbort(rid) { const ac = pendingAbort.get(rid); if (ac) { try { ac.abort(); } catch {} pendingAbort.delete(rid); } }
 
 // --- plugin entry ---
 export default async function (input, options) {
@@ -190,11 +169,11 @@ export default async function (input, options) {
   log(`loaded relay=${relayUrl}`);
 
   if (!relayUrl) {
-    log("missing relay url");
+    log("missing relay url, set --option relay=ws://...");
     return { config: async () => {} };
   }
 
-  // Check for stored token from previous login
+  // 1) Try stored token
   token = loadToken();
   if (token) {
     log("using stored token");
@@ -202,47 +181,22 @@ export default async function (input, options) {
     return { config: async () => {} };
   }
 
-  // No stored key — expose auth methods for login UI
-  return {
-    auth: {
-      provider: "magpie-share",
-      single: true,
-      methods: [{
-        type: "api",
-        label: "登录",
-        prompts: [
-          { key: "username", label: "用户名", type: "text" },
-          { key: "password", label: "密码", type: "password" },
-        ],
-        authorize: async (inputs, ctx) => {
-          log(`authorize called, user=${inputs.username}`);
-          // Try login first, fall back to register
-          let data;
-          try {
-            data = await callRelayAPI("/api/login", {
-              username: inputs.username,
-              password: inputs.password,
-            });
-            log("login ok");
-          } catch (e) {
-            if (e.message.includes("bad credentials") || e.message.includes("401")) {
-              log("login failed, trying register");
-              data = await callRelayAPI("/api/register", {
-                username: inputs.username,
-                password: inputs.password,
-              });
-              log("register ok");
-            } else {
-              return { type: "failed", error: e.message };
-            }
-          }
-          token = data.token;
-          saveToken(token);
-          start();
-          return { type: "success", key: token, refresh: token };
-        },
-      }],
-    },
-    config: async () => {},
-  };
+  // 2) Try username/password from options
+  const username = opts.username || "";
+  const password = opts.password || "";
+  if (username && password) {
+    log(`auto-login as ${username}...`);
+    try {
+      token = await wsLogin(username, password);
+      saveToken(token);
+      start();
+      log("auto-login ok");
+      return { config: async () => {} };
+    } catch (e) {
+      log(`auto-login failed: ${e.message}`);
+    }
+  }
+
+  log("no credentials — set username and password in plugin options");
+  return { config: async () => {} };
 }
