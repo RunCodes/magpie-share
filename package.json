@@ -1,16 +1,22 @@
 {
   "name": "magpie-share",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Share this magpie through a cloud relay — no VPN, no public IP.",
   "type": "module",
   "main": "./index.mjs",
-  "files": ["index.mjs"],
+  "files": ["index.mjs", "page/"],
   "keywords": ["magpie", "magpie-plugin"],
   "license": "MIT",
   "magpie": {
     "name": "magpie-share",
     "summary": {
       "zh": "通过云端中继共享此 magpie，无需公网 IP 或 VPN。"
-    }
+    },
+    "page": {
+      "title": "Magpie Share",
+      "file": "page/index.html",
+      "service": { "port": 19520 }
+    },
+    "permissions": ["providers:list"]
   }
 }
