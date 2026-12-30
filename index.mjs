@@ -9,6 +9,10 @@ import crypto from "node:crypto";
 
 let ws = null;
 let reconnectTimer = null;
+let heartbeatTimer = null;
+let lastSeen = 0;
+const HEARTBEAT_INTERVAL_MS = 15000;
+const HEARTBEAT_TIMEOUT_MS = 45000;
 let backoff = 1000;
 let running = false;
 let relayUrl = "";
@@ -58,15 +62,37 @@ function relayApiBase() {
   } catch { return ""; }
 }
 // --- WebSocket ---
+function clearHeartbeat() {
+  if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+}
+function startHeartbeat(sock) {
+  clearHeartbeat();
+  lastSeen = Date.now();
+  heartbeatTimer = setInterval(() => {
+    if (ws !== sock) { clearHeartbeat(); return; }
+    if (Date.now() - lastSeen >= HEARTBEAT_TIMEOUT_MS) {
+      log("heartbeat timeout, reconnecting");
+      clearHeartbeat();
+      ws = null;
+      try { sock.close(); } catch {}
+      scheduleReconnect();
+      return;
+    }
+    try { sock.send(JSON.stringify({ type: "ping" })); } catch {}
+  }, HEARTBEAT_INTERVAL_MS);
+}
 function connect() {
   if (!running || !token) return;
   let sock;
   try { sock = new WebSocket(relayUrl); } catch (e) { scheduleReconnect(); return; }
   ws = sock;
+  startHeartbeat(sock);
   sock.addEventListener("open", () => {
     try { sock.send(JSON.stringify({ type: "auth", token })); } catch(e) {}
   });
   sock.addEventListener("message", (event) => {
+    if (ws !== sock) return;
+    lastSeen = Date.now();
     let msg;
     try { msg = JSON.parse(event.data); } catch { return; }
     if (msg.type === "auth_ok") { backoff = 1000; user = msg.provider_id || ""; log(`connected as ${user}`); }
@@ -76,6 +102,7 @@ function connect() {
   });
   sock.addEventListener("close", () => {
     if (ws !== sock) return;
+    clearHeartbeat();
     ws = null;
     if (running) scheduleReconnect();
   });
@@ -89,6 +116,7 @@ function scheduleReconnect() {
 function start() { running = true; connect(); }
 function stop() {
   running = false; user = "";
+  clearHeartbeat();
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   if (ws) { try { ws.close(); } catch {} ws = null; }
   for (const ac of pendingAbort.values()) { try { ac.abort(); } catch {} }
