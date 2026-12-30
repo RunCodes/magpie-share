@@ -1,39 +1,11 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Magpie Share</title>
-<script src="_magpie/bridge.js"></script>
-<script src="app.js" defer></script>
-<style>
-  *{box-sizing:border-box;margin:0;padding:0}
-  body{font-family:system-ui,-apple-system,sans-serif;padding:16px;color:var(--magpie-text,#c9d1d9)}
-  h2{font-size:16px;margin-bottom:12px;color:var(--magpie-heading,#f0f6fc)}
-  .card{background:var(--magpie-card,#161b22);border:1px solid var(--magpie-border,#30363d);border-radius:8px;padding:16px;margin-bottom:12px}
-  .row{display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--magpie-border,#30363d)}
-  .row:last-child{border-bottom:none}
-  button{padding:8px 16px;border-radius:6px;font-size:13px;font-weight:500;cursor:pointer;border:1px solid var(--magpie-border,#30363d);width:100%}
-  .btn-primary{background:#238636;color:#fff}
-  .btn-primary:hover{background:#2ea043}
-  .btn-danger{background:transparent;color:#f85149}
-  .btn-danger:hover{background:#2d1115}
-  .hint{font-size:12px;color:var(--magpie-muted,#8b949e);text-align:center;padding:8px 0}
-  .provider-name{font-size:13px;font-weight:500}
-  .status{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
-  .status.online{background:#3fb950}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Magpie Share</title>
+  <script src="_magpie/bridge.js"></script>
+  <script src="boot.js"></script>
 </head>
-<body>
-<div class="card">
-  <h2>Magpie Share</h2>
-  <p class="hint">将此电脑的供应商共享给平台</p>
-  <button class="btn-primary" id="btnLogin">登录平台</button>
-  <button class="btn-danger" id="btnLogout" style="margin-top:8px">退出登录</button>
-</div>
-<div class="card" id="providersCard" style="display:none">
-  <h2>本机供应商</h2>
-  <div id="providerList"><p class="hint">加载中...</p></div>
-</div>
-</body>
+<body></body>
 </html>
