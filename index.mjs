@@ -57,12 +57,6 @@ function relayApiBase() {
     return `${u.protocol === "wss:" ? "https:" : "http:"}//${u.hostname}${port}`;
   } catch { return ""; }
 }
-function validateNewAccount(username, password) {
-  if (!/^[a-zA-Z0-9_-]{3,32}$/.test(username)) return "用户名需为 3-32 位字母、数字、- 或 _";
-  if (password.length < 6) return "密码至少 6 位";
-  return "";
-}
-
 // --- WebSocket ---
 function connect() {
   if (!running || !token) return;
@@ -205,6 +199,11 @@ function uiHTML(token) {
   .field input{width:100%;padding:10px 12px;border-radius:12px;border:1px solid var(--border);background:var(--input-bg);color:var(--fg);font:inherit;font-size:13.5px;outline:none;transition:border-color .15s,box-shadow .15s}
   .field input::placeholder{color:var(--muted)}
   .field input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
+  .code-row{display:flex;gap:8px;align-items:stretch}
+  .code-row input{flex:1 1 auto;min-width:0}
+  .btn-code{flex:0 0 auto;padding:0 12px;border-radius:12px;border:1px solid var(--border);background:var(--input-bg);color:var(--fg-2);font:500 12.5px var(--font-b);cursor:pointer;white-space:nowrap;transition:border-color .15s,color .15s,opacity .15s}
+  .btn-code:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
+  .btn-code:disabled{opacity:.6;cursor:default}
   .btn-primary{width:100%;padding:11px 16px;border:none;border-radius:12px;background:var(--accent-grad);color:var(--btn-fg);font:600 14px var(--font-d);letter-spacing:.01em;cursor:pointer;box-shadow:var(--shadow-glow);transition:transform .12s,filter .15s}
   .btn-primary:hover{filter:brightness(1.08)}
   .btn-primary:active{transform:translateY(1px)}
@@ -272,9 +271,9 @@ function uiHTML(token) {
   <section id="loginForm" class="screen narrow" style="display:none">
     <div class="card">
       <h2 class="card-title">登录平台</h2>
-      <p class="card-sub">用平台账号登录，把这台电脑的供应商接入中继。</p>
-      <label class="field"><span>用户名</span><input id="u" type="text" placeholder="3-32 位字母 / 数字" autocomplete="username"></label>
-      <label class="field"><span>密码</span><input id="p" type="password" placeholder="输入密码" autocomplete="current-password"></label>
+      <p class="card-sub">用手机号和验证码登录，把这台电脑的供应商接入中继。</p>
+      <label class="field"><span>手机号</span><input id="lu" type="tel" inputmode="numeric" maxlength="11" placeholder="11 位手机号" autocomplete="tel"></label>
+      <div class="field"><span>验证码</span><div class="code-row"><input id="lc" type="text" inputmode="numeric" maxlength="6" placeholder="6 位验证码" autocomplete="one-time-code"><button type="button" class="btn-code" id="btnSendLoginCode">获取验证码</button></div></div>
       <button class="btn-primary" id="btnLogin">登录</button>
       <div id="msg" class="msg"></div>
       <button class="btn-text" id="btnShowRegister">没有账号？注册一个</button>
@@ -285,10 +284,9 @@ function uiHTML(token) {
   <section id="registerForm" class="screen narrow" style="display:none">
     <div class="card">
       <h2 class="card-title">注册账号</h2>
-      <p class="card-sub">创建一个新账号，注册后自动登录并接入中继。</p>
-      <label class="field"><span>用户名</span><input id="ru" type="text" placeholder="3-32 位字母 / 数字 / - _" autocomplete="username"></label>
-      <label class="field"><span>密码</span><input id="rp" type="password" placeholder="至少 6 位" autocomplete="new-password"></label>
-      <label class="field"><span>确认密码</span><input id="rp2" type="password" placeholder="再输入一次密码" autocomplete="new-password"></label>
+      <p class="card-sub">用手机号注册，验证通过后自动登录并接入中继。</p>
+      <label class="field"><span>手机号</span><input id="ru" type="tel" inputmode="numeric" maxlength="11" placeholder="11 位手机号" autocomplete="tel"></label>
+      <div class="field"><span>验证码</span><div class="code-row"><input id="rc" type="text" inputmode="numeric" maxlength="6" placeholder="6 位验证码" autocomplete="one-time-code"><button type="button" class="btn-code" id="btnSendRegisterCode">获取验证码</button></div></div>
       <button class="btn-primary" id="btnRegister">注册并登录</button>
       <div id="rmsg" class="msg"></div>
       <button class="btn-text" id="btnBackLogin">已有账号？返回登录</button>
@@ -351,30 +349,73 @@ function uiHTML(token) {
     return (await fetch(path,opts)).json();
   }
 
-  $("btnShowLogin").addEventListener("click",()=>{hide(unauth);show(loginForm);showingLogin=true;$("u").focus()});
+  const PHONE_RE=/^1[3-9]\\d{9}$/;
+  const codes={login:{challengeId:0,timer:null},register:{challengeId:0,timer:null}};
+  function phoneInput(p){return p==="login"?$("lu"):$("ru")}
+  function codeInput(p){return p==="login"?$("lc"):$("rc")}
+  function codeButton(p){return p==="login"?$("btnSendLoginCode"):$("btnSendRegisterCode")}
+  function codeMsg(p){return p==="login"?showMsg:showRMsg}
+
+  function startCodeCountdown(purpose,untilMs){
+    const btn=codeButton(purpose),state=codes[purpose];
+    if(state.timer){clearInterval(state.timer);state.timer=null}
+    const tick=()=>{
+      const left=Math.ceil((untilMs-Date.now())/1000);
+      if(left<=0){btn.disabled=false;btn.textContent="重新获取";clearInterval(state.timer);state.timer=null;return}
+      btn.disabled=true;btn.textContent=left+" 秒后重发";
+    };
+    tick();state.timer=setInterval(tick,1000);
+  }
+
+  async function sendCode(purpose){
+    const phone=phoneInput(purpose).value.trim();
+    const say=codeMsg(purpose);
+    if(!PHONE_RE.test(phone)){say("请输入正确的 11 位手机号","err");return}
+    const btn=codeButton(purpose);
+    btn.disabled=true;btn.textContent="发送中...";
+    try{
+      const d=await api("/api/sms/send-code",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({phone:phone,purpose:purpose})});
+      if(d.ok){
+        codes[purpose].challengeId=d.challengeId;
+        say(d.smsTestMode?"测试模式验证码：888888":"验证码已发送","ok");
+        startCodeCountdown(purpose,Math.max(d.resendAvailableAtMs||0,Date.now()+1000));
+        codeInput(purpose).focus();
+      }else{
+        btn.disabled=false;btn.textContent="获取验证码";
+        say(d.error||"发送失败","err");
+        if(typeof d.retryAfterMs==="number"&&d.retryAfterMs>0)startCodeCountdown(purpose,Date.now()+d.retryAfterMs);
+      }
+    }catch{btn.disabled=false;btn.textContent="获取验证码";say("连接失败","err")}
+  }
+
+  $("btnShowLogin").addEventListener("click",()=>{hide(unauth);show(loginForm);showingLogin=true;$("lu").focus()});
   $("btnCancel").addEventListener("click",()=>{hide(loginForm);show(unauth);showingLogin=false;msg.style.display="none"});
   $("btnShowRegister").addEventListener("click",()=>{hide(loginForm);show(registerForm);rmsg.style.display="none";$("ru").focus()});
-  $("btnBackLogin").addEventListener("click",()=>{hide(registerForm);show(loginForm);msg.style.display="none";$("u").focus()});
+  $("btnBackLogin").addEventListener("click",()=>{hide(registerForm);show(loginForm);msg.style.display="none";$("lu").focus()});
+  $("btnSendLoginCode").addEventListener("click",()=>sendCode("login"));
+  $("btnSendRegisterCode").addEventListener("click",()=>sendCode("register"));
 
   $("btnLogin").addEventListener("click",async()=>{
-    const u=$("u").value.trim(),p=$("p").value;
-    if(!u||!p){showMsg("请输入用户名和密码","err");return}
+    const phone=$("lu").value.trim(),code=$("lc").value.trim();
+    if(!PHONE_RE.test(phone)){showMsg("请输入正确的 11 位手机号","err");return}
+    if(!/^\\d{6}$/.test(code)){showMsg("请输入 6 位验证码","err");return}
+    if(!codes.login.challengeId){showMsg("请先获取验证码","err");return}
     $("btnLogin").disabled=true;$("btnLogin").textContent="登录中...";
     try{
-      const d=await api("/api/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({username:u,password:p})});
+      const d=await api("/api/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({phone:phone,code:code,challengeId:codes.login.challengeId})});
       if(d.ok){showingLogin=false;showMsg("登录成功！"+d.user,"ok");setTimeout(loadStatus,800)}
       else{showMsg(d.error||"登录失败","err");$("btnLogin").disabled=false;$("btnLogin").textContent="登录"}
     }catch{showMsg("连接失败","err");$("btnLogin").disabled=false;$("btnLogin").textContent="登录"}
   });
 
   $("btnRegister").addEventListener("click",async()=>{
-    const u=$("ru").value.trim(),p=$("rp").value,p2=$("rp2").value;
-    if(!/^[a-zA-Z0-9_-]{3,32}$/.test(u)){showRMsg("用户名需为 3-32 位字母、数字、- 或 _","err");return}
-    if(p.length<6){showRMsg("密码至少 6 位","err");return}
-    if(p!==p2){showRMsg("两次输入的密码不一致","err");return}
+    const phone=$("ru").value.trim(),code=$("rc").value.trim();
+    if(!PHONE_RE.test(phone)){showRMsg("请输入正确的 11 位手机号","err");return}
+    if(!/^\\d{6}$/.test(code)){showRMsg("请输入 6 位验证码","err");return}
+    if(!codes.register.challengeId){showRMsg("请先获取验证码","err");return}
     $("btnRegister").disabled=true;$("btnRegister").textContent="注册中...";
     try{
-      const d=await api("/api/register",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({username:u,password:p})});
+      const d=await api("/api/register",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({phone:phone,code:code,challengeId:codes.register.challengeId})});
       if(d.ok){showingLogin=false;showRMsg("注册成功！"+d.user,"ok");setTimeout(loadStatus,800)}
       else{showRMsg(d.error||"注册失败","err");$("btnRegister").disabled=false;$("btnRegister").textContent="注册并登录"}
     }catch{showRMsg("连接失败","err");$("btnRegister").disabled=false;$("btnRegister").textContent="注册并登录"}
@@ -382,7 +423,7 @@ function uiHTML(token) {
 
   $("btnLogout").addEventListener("click",async()=>{
     try{await api("/api/logout",{method:"POST"})}catch{}
-    showingLogin=false;hide(dashboard);show(unauth);$("u").value="";$("p").value=""
+    showingLogin=false;hide(dashboard);show(unauth);$("lu").value="";$("lc").value="";$("ru").value="";$("rc").value=""
   });
 
   function showMsg(t,c){msg.textContent=t;msg.className="msg "+c}
@@ -501,6 +542,19 @@ function startAPIServer() {
   sessionToken = crypto.randomBytes(32).toString("hex");
   const cors = { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "content-type, x-magpie-share-token" };
 
+  async function forwardRelay(pathname, payload) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 20000);
+    try {
+      const r = await fetch(`${relayApiBase()}${pathname}`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload), signal: ac.signal,
+      });
+      const d = await r.json().catch(() => ({}));
+      return { status: r.status, data: d };
+    } finally { clearTimeout(timer); }
+  }
+
   apiServer = http.createServer((req, res) => {
     if (req.method === "OPTIONS") { res.writeHead(204, cors); res.end(); return; }
 
@@ -518,43 +572,41 @@ function startAPIServer() {
         return;
       }
 
+      if (req.method === "POST" && req.url === "/api/sms/send-code") {
+        const chunks = [];
+        req.on("data", c => chunks.push(c));
+        req.on("end", async () => {
+          const reply = (status, body) => { res.writeHead(status, { "content-type": "application/json", ...cors }); res.end(JSON.stringify(body)); };
+          try {
+            const { phone, purpose } = JSON.parse(Buffer.concat(chunks).toString());
+            const result = await forwardRelay("/api/sms/send-code", { phone, purpose });
+            reply(result.status, result.data);
+          } catch (e) {
+            reply(502, { ok: false, error: e.name === "AbortError" ? "连接中继服务器超时" : "连接中继服务器失败" });
+          }
+        });
+        return;
+      }
+
       if (req.method === "POST" && req.url === "/api/login") {
         const chunks = [];
         req.on("data", c => chunks.push(c));
-        req.on("end", () => {
+        req.on("end", async () => {
+          const reply = (status, body) => { res.writeHead(status, { "content-type": "application/json", ...cors }); res.end(JSON.stringify(body)); };
           try {
-            const { username, password } = JSON.parse(Buffer.concat(chunks).toString());
-            if (!username || !password) {
-              res.writeHead(400, { "content-type": "application/json", ...cors });
-              res.end(JSON.stringify({ ok: false, error: "用户名和密码不能为空" }));
-              return;
+            const { phone, code, challengeId } = JSON.parse(Buffer.concat(chunks).toString());
+            const result = await forwardRelay("/api/login", { phone, code, challengeId });
+            const d = result.data || {};
+            if (result.status === 200 && d.token) {
+              stop(); token = d.token; user = d.provider_id || phone;
+              saveToken(d.token); start();
+              log(`login ok: ${user} port ${d.port}`);
+              reply(200, { ok: true, user, port: d.port });
+            } else {
+              reply(result.status === 200 ? 400 : result.status, { ok: false, error: d.error || "登录失败" });
             }
-            const sock = new WebSocket(relayUrl);
-            const timeout = setTimeout(() => { try { sock.close(); } catch {} res.writeHead(504, { "content-type": "application/json", ...cors }); res.end(JSON.stringify({ ok: false, error: "连接中继服务器超时" })); }, 15000);
-            sock.addEventListener("open", () => sock.send(JSON.stringify({ type: "login", username, password })));
-            sock.addEventListener("message", (event) => {
-              clearTimeout(timeout);
-              let m; try { m = JSON.parse(event.data); } catch { return; }
-              try { sock.close(); } catch {}
-              if (m.type === "login_ok") {
-                stop(); token = m.token; user = m.provider_id;
-                saveToken(m.token); start();
-                log(`login ok: ${user} port ${m.port}`);
-                res.writeHead(200, { "content-type": "application/json", ...cors });
-                res.end(JSON.stringify({ ok: true, user: m.provider_id, port: m.port }));
-              } else {
-                res.writeHead(400, { "content-type": "application/json", ...cors });
-                res.end(JSON.stringify({ ok: false, error: m.message || "登录失败" }));
-              }
-            });
-            sock.addEventListener("error", () => {
-              clearTimeout(timeout); try { sock.close(); } catch {}
-              res.writeHead(502, { "content-type": "application/json", ...cors });
-              res.end(JSON.stringify({ ok: false, error: "连接中继服务器失败" }));
-            });
           } catch (e) {
-            res.writeHead(400, { "content-type": "application/json", ...cors });
-            res.end(JSON.stringify({ ok: false, error: e.message }));
+            reply(502, { ok: false, error: e.name === "AbortError" ? "连接中继服务器超时" : "连接中继服务器失败" });
           }
         });
         return;
@@ -566,34 +618,19 @@ function startAPIServer() {
         req.on("end", async () => {
           const reply = (status, body) => { res.writeHead(status, { "content-type": "application/json", ...cors }); res.end(JSON.stringify(body)); };
           try {
-            const { username, password } = JSON.parse(Buffer.concat(chunks).toString());
-            const bad = validateNewAccount(username || "", password || "");
-            if (bad) { reply(400, { ok: false, error: bad }); return; }
-            const ac = new AbortController();
-            const timer = setTimeout(() => ac.abort(), 15000);
-            let r, d;
-            try {
-              r = await fetch(`${relayApiBase()}/api/register`, {
-                method: "POST", headers: { "content-type": "application/json" },
-                body: JSON.stringify({ username, password }), signal: ac.signal,
-              });
-              d = await r.json().catch(() => ({}));
-            } catch (e) {
-              reply(502, { ok: false, error: e.name === "AbortError" ? "连接中继服务器超时" : "连接中继服务器失败" });
-              return;
-            } finally { clearTimeout(timer); }
-            if (r.status === 201 && d.token) {
-              stop(); token = d.token; user = username;
+            const { phone, code, challengeId } = JSON.parse(Buffer.concat(chunks).toString());
+            const result = await forwardRelay("/api/register", { phone, code, challengeId });
+            const d = result.data || {};
+            if (result.status === 201 && d.token) {
+              stop(); token = d.token; user = d.provider_id || phone;
               saveToken(d.token); start();
-              log(`registered: ${username} port ${d.port}`);
-              reply(200, { ok: true, user: username, port: d.port });
-            } else if (r.status === 409) {
-              reply(400, { ok: false, error: "用户名已被占用" });
+              log(`registered: ${user} port ${d.port}`);
+              reply(200, { ok: true, user, port: d.port });
             } else {
-              reply(400, { ok: false, error: d.error || "注册失败" });
+              reply(result.status >= 400 && result.status < 500 ? result.status : 400, { ok: false, error: d.error || "注册失败" });
             }
           } catch (e) {
-            reply(400, { ok: false, error: e.message });
+            reply(502, { ok: false, error: e.name === "AbortError" ? "连接中继服务器超时" : "连接中继服务器失败" });
           }
         });
         return;
