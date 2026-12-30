@@ -16,11 +16,13 @@
 
   function show(el) { el.style.display = "block"; }
   function hide(el) { el.style.display = "none"; }
+  let showingLogin = false;
 
   // --- show login form ---
   $("btnShowLogin").addEventListener("click", () => {
     hide(unauth);
     show(loginForm);
+    showingLogin = true;
     $("u").focus();
   });
 
@@ -28,6 +30,7 @@
   $("btnCancel").addEventListener("click", () => {
     hide(loginForm);
     show(unauth);
+    showingLogin = false;
     msg.style.display = "none";
   });
 
@@ -40,6 +43,7 @@
     try {
       const d = await api("api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: u, password: p }) });
       if (d.ok) {
+        showingLogin = false;
         showMsg("登录成功！" + d.user, "ok");
         setTimeout(loadStatus, 800);
       } else {
@@ -57,6 +61,7 @@
   // --- logout ---
   $("btnLogout").addEventListener("click", async () => {
     try { await api("api/logout", { method: "POST" }); } catch {}
+    showingLogin = false;
     hide(dashboard);
     show(unauth);
     $("u").value = "";
@@ -70,9 +75,11 @@
     try {
       const s = await api("api/status");
       if (!s.loggedIn) {
-        hide(loginForm);
-        hide(dashboard);
-        show(unauth);
+        if (!showingLogin) {
+          hide(loginForm);
+          hide(dashboard);
+          show(unauth);
+        }
         return;
       }
       // logged in → show dashboard
@@ -116,10 +123,11 @@
         });
       } catch {}
     } catch {
-      // Host not ready — show unauthenticated, retry
-      hide(loginForm);
-      hide(dashboard);
-      show(unauth);
+      if (!showingLogin) {
+        hide(loginForm);
+        hide(dashboard);
+        show(unauth);
+      }
       setTimeout(loadStatus, 2000);
     }
   }
