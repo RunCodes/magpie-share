@@ -61,9 +61,9 @@ function relayApiBase() {
     return `${u.protocol === "wss:" ? "https:" : "http:"}//${u.hostname}${port}`;
   } catch { return ""; }
 }
-async function forwardRelay(pathname, payload) {
+async function forwardRelay(pathname, payload, timeoutMs = 20000) {
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), 20000);
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
     const r = await fetch(`${relayApiBase()}${pathname}`, {
       method: "POST", headers: { "content-type": "application/json" },
@@ -598,7 +598,7 @@ function startAPIServer() {
   sessionToken = crypto.randomBytes(32).toString("hex");
   const cors = { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "content-type, x-magpie-share-token" };
 
-  apiServer = http.createServer((req, res) => {
+  apiServer = http.createServer(async (req, res) => {
     if (req.method === "OPTIONS") { res.writeHead(204, cors); res.end(); return; }
 
     // API routes — require session token
@@ -656,6 +656,17 @@ function startAPIServer() {
       }
 
       if (req.method === "POST" && req.url === "/api/logout") {
+        const logoutToken = token;
+        if (logoutToken) {
+          try {
+            const result = await forwardRelay("/api/logout", { token: logoutToken }, 5000);
+            if (result.status !== 200 || !result.data || result.data.ok !== true) {
+              log(`logout sync failed: status ${result.status}`);
+            }
+          } catch (e) {
+            log(`logout sync error: ${e.message}`);
+          }
+        }
         stop();
         try { fs.unlinkSync(tokenFile()); } catch {}
         token = ""; user = "";
