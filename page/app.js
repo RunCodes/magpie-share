@@ -3,11 +3,11 @@
   await magpie.ready;
 
   const $ = (s) => document.getElementById(s);
+  const unauth = $("unauth");
   const loginForm = $("loginForm");
   const dashboard = $("dashboard");
   const msg = $("msg");
 
-  // Desktop window gets no magpie.service; web gets a proxied path
   const base = magpie.service || "http://127.0.0.1:19520/";
   async function api(path, opts = {}) {
     const res = await fetch(base + path, opts);
@@ -17,7 +17,21 @@
   function show(el) { el.style.display = "block"; }
   function hide(el) { el.style.display = "none"; }
 
-  // --- login form ---
+  // --- show login form ---
+  $("btnShowLogin").addEventListener("click", () => {
+    hide(unauth);
+    show(loginForm);
+    $("u").focus();
+  });
+
+  // --- cancel login ---
+  $("btnCancel").addEventListener("click", () => {
+    hide(loginForm);
+    show(unauth);
+    msg.style.display = "none";
+  });
+
+  // --- login ---
   $("btnLogin").addEventListener("click", async () => {
     const u = $("u").value.trim(), p = $("p").value;
     if (!u || !p) { showMsg("请输入用户名和密码", "err"); return; }
@@ -25,17 +39,26 @@
     $("btnLogin").textContent = "登录中...";
     try {
       const d = await api("api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: u, password: p }) });
-      if (d.ok) { showMsg("登录成功！" + d.user, "ok"); setTimeout(loadStatus, 800); }
-      else { showMsg(d.error || "登录失败", "err"); $("btnLogin").disabled = false; $("btnLogin").textContent = "登录 / 注册"; }
-    } catch { showMsg("连接失败", "err"); $("btnLogin").disabled = false; $("btnLogin").textContent = "登录 / 注册"; }
+      if (d.ok) {
+        showMsg("登录成功！" + d.user, "ok");
+        setTimeout(loadStatus, 800);
+      } else {
+        showMsg(d.error || "登录失败", "err");
+        $("btnLogin").disabled = false;
+        $("btnLogin").textContent = "登录 / 注册";
+      }
+    } catch {
+      showMsg("连接失败", "err");
+      $("btnLogin").disabled = false;
+      $("btnLogin").textContent = "登录 / 注册";
+    }
   });
 
   // --- logout ---
   $("btnLogout").addEventListener("click", async () => {
     try { await api("api/logout", { method: "POST" }); } catch {}
     hide(dashboard);
-    show(loginForm);
-    msg.style.display = "none";
+    show(unauth);
     $("u").value = "";
     $("p").value = "";
   });
@@ -47,10 +70,13 @@
     try {
       const s = await api("api/status");
       if (!s.loggedIn) {
+        hide(loginForm);
         hide(dashboard);
-        show(loginForm);
+        show(unauth);
         return;
       }
+      // logged in → show dashboard
+      hide(unauth);
       hide(loginForm);
       show(dashboard);
       $("dbUser").textContent = s.user || "—";
@@ -67,7 +93,7 @@
         const list = $("providerList");
         if (!provs || !provs.length) { list.innerHTML = '<p class="hint">暂无供应商</p>'; return; }
         list.innerHTML = provs.map(p => {
-          const on = enabled[p.id] !== false; // default enabled
+          const on = enabled[p.id] !== false;
           return `<div class="row">
             <span class="provider-name">${esc(p.name || p.id)}</span>
             <label class="toggle">
@@ -77,7 +103,6 @@
           </div>`;
         }).join("");
 
-        // Toggle handler
         list.querySelectorAll("input[type=checkbox]").forEach(cb => {
           cb.addEventListener("change", async () => {
             try {
@@ -89,18 +114,18 @@
             } catch {}
           });
         });
-      } catch (e) { $("providerList").innerHTML = '<p class="hint">无法加载供应商列表</p>'; }
-    } catch (e) {
-      // Host not ready yet — retry
+      } catch {}
+    } catch {
+      // Host not ready — show unauthenticated, retry
+      hide(loginForm);
       hide(dashboard);
-      show(loginForm);
+      show(unauth);
       setTimeout(loadStatus, 2000);
     }
   }
 
   function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;"); }
 
-  // Initial load + poll for status changes
   loadStatus();
   setInterval(loadStatus, 5000);
 })();

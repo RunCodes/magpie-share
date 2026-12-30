@@ -23,6 +23,8 @@
   button:disabled{opacity:.6;cursor:default}
   .btn-primary{background:#238636;color:#fff;width:100%}
   .btn-primary:hover{background:#2ea043}
+  .btn-outline{background:transparent;color:var(--magpie-text,#c9d1d9);width:100%}
+  .btn-outline:hover{background:var(--magpie-card-hover,#21262d)}
   .btn-danger{background:transparent;color:#f85149}
   .btn-danger:hover{background:#2d1115}
   .msg{font-size:13px;padding:8px;border-radius:6px;margin-top:8px;display:none}
@@ -36,18 +38,33 @@
   .toggle input:checked+.slider:before{transform:translateX(16px)}
   .provider-name{font-size:13px;font-weight:500}
   .hint{font-size:12px;color:var(--magpie-muted,#8b949e);text-align:center;padding:12px 0}
+  .cancel{font-size:12px;color:var(--magpie-muted,#8b949e);text-align:center;cursor:pointer;margin-top:8px}
+  .cancel:hover{color:var(--magpie-text,#c9d1d9)}
 </style>
 </head>
 <body>
+<!-- unauthenticated: status card -->
+<div id="unauth" class="card" style="display:none">
+  <h2>Magpie Share</h2>
+  <div class="row">
+    <span>状态</span>
+    <span><span class="status offline"></span>未接入平台</span>
+  </div>
+  <p class="hint">登录后可将此电脑的供应商共享给平台使用</p>
+  <button class="btn-primary" id="btnShowLogin">登录平台</button>
+</div>
+<!-- login form, hidden by default -->
 <div id="loginForm" class="card" style="display:none">
   <h2>登录平台</h2>
   <label for="u">用户名</label>
-  <input id="u" placeholder="3-32 位字母/数字" autofocus>
+  <input id="u" placeholder="3-32 位字母/数字">
   <label for="p">密码</label>
   <input id="p" type="password" placeholder="输入密码">
   <button class="btn-primary" id="btnLogin">登录 / 注册</button>
+  <div class="cancel" id="btnCancel">取消</div>
   <div id="msg" class="msg"></div>
 </div>
+<!-- authenticated: dashboard -->
 <div id="dashboard" style="display:none">
   <div class="card">
     <h2>连接状态</h2>
