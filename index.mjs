@@ -125,6 +125,76 @@ async function handleRequest(msg) {
 function safeSend(obj) { try { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); } catch {} }
 function handleAbort(rid) { const ac = pendingAbort.get(rid); if (ac) { try { ac.abort(); } catch {} pendingAbort.delete(rid); } }
 
+// --- Browser login / logout pages ---
+const LOGIN_HTML = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Magpie Share · 登录</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:system-ui,sans-serif;background:#0d1117;color:#c9d1d9;display:flex;align-items:center;justify-content:center;min-height:100vh}
+  .card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:32px;width:100%;max-width:380px}
+  h1{font-size:20px;margin-bottom:4px;color:#f0f6fc}
+  .sub{font-size:13px;color:#8b949e;margin-bottom:24px}
+  label{display:block;font-size:13px;margin-bottom:4px}
+  input{width:100%;padding:8px 12px;background:#0d1117;border:1px solid #30363d;border-radius:6px;color:#c9d1d9;font-size:14px;margin-bottom:16px;outline:none}
+  input:focus{border-color:#58a6ff}
+  button{width:100%;padding:8px;background:#238636;border:1px solid rgba(240,246,252,0.1);border-radius:6px;color:#fff;font-size:14px;font-weight:500;cursor:pointer}
+  button:hover{background:#2ea043}
+  button:disabled{opacity:.6;cursor:default}
+  .msg{font-size:13px;margin-top:12px;text-align:center;padding:8px;border-radius:6px;display:none}
+  .msg.ok{display:block;background:#033a16;border:1px solid #196c2e;color:#3fb950}
+  .msg.err{display:block;background:#2d1115;border:1px solid #82262b;color:#f85149}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Magpie Share</h1>
+  <p class="sub">登录后，此电脑的供应商将接入平台。此页面可关闭。</p>
+  <label for="u">用户名</label>
+  <input id="u" placeholder="3-32 位字母/数字" autofocus>
+  <label for="p">密码</label>
+  <input id="p" type="password" placeholder="输入密码">
+  <button type="button" id="btn">登录 / 注册</button>
+  <div id="msg" class="msg"></div>
+</div>
+<script>
+const btn=document.getElementById("btn"),msg=document.getElementById("msg");
+btn.addEventListener("click",()=>{
+  const u=document.getElementById("u").value.trim(),p=document.getElementById("p").value;
+  if(!u||!p){show("请输入用户名和密码","err");return}
+  btn.disabled=true;btn.textContent="登录中...";
+  fetch("/api/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({username:u,password:p})})
+    .then(r=>r.json()).then(d=>{if(d.ok)show("登录成功！"+d.user+" · 可关闭此页面","ok");else{show(d.error||"登录失败","err");btn.disabled=false;btn.textContent="登录 / 注册"}})
+    .catch(()=>{show("连接失败","err");btn.disabled=false;btn.textContent="登录 / 注册"});
+});
+function show(t,c){msg.textContent=t;msg.className="msg "+c}
+</script>
+</body>
+</html>`;
+
+const LOGOUT_HTML = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Magpie Share · 已退出</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:system-ui,sans-serif;background:#0d1117;color:#c9d1d9;display:flex;align-items:center;justify-content:center;min-height:100vh}
+  .card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:32px;width:100%;max-width:380px;text-align:center}
+  h1{font-size:20px;color:#f0f6fc;margin-bottom:8px}
+  p{font-size:13px;color:#8b949e}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>已退出登录</h1>
+  <p>可关闭此页面</p>
+</div>
+</body>
+</html>`;
+
 // --- Page API server (port 19520) ---
 function startAPIServer() {
   if (apiServer) return;
@@ -220,6 +290,24 @@ function startAPIServer() {
           res.end(JSON.stringify({ ok: false }));
         }
       });
+      return;
+    }
+
+    // GET /login — browser login page
+    if (req.method === "GET" && req.url === "/login") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(LOGIN_HTML);
+      return;
+    }
+
+    // GET /logout — browser logout page
+    if (req.method === "GET" && req.url === "/logout") {
+      stop();
+      try { fs.unlinkSync(tokenFile()); } catch {}
+      token = ""; user = "";
+      log("logged out");
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(LOGOUT_HTML);
       return;
     }
 

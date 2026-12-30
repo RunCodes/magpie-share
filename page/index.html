@@ -13,75 +13,27 @@
   .card{background:var(--magpie-card,#161b22);border:1px solid var(--magpie-border,#30363d);border-radius:8px;padding:16px;margin-bottom:12px}
   .row{display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--magpie-border,#30363d)}
   .row:last-child{border-bottom:none}
-  .status{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
-  .status.online{background:#3fb950}
-  .status.offline{background:#f85149}
-  label{font-size:13px;display:block;margin-bottom:4px}
-  input{width:100%;padding:8px 12px;background:var(--magpie-input,#0d1117);border:1px solid var(--magpie-border,#30363d);border-radius:6px;color:var(--magpie-text,#c9d1d9);font-size:14px;margin-bottom:12px;outline:none}
-  input:focus{border-color:#58a6ff}
-  button{padding:8px 16px;border-radius:6px;font-size:13px;font-weight:500;cursor:pointer;border:1px solid var(--magpie-border,#30363d)}
-  button:disabled{opacity:.6;cursor:default}
-  .btn-primary{background:#238636;color:#fff;width:100%}
+  button{padding:8px 16px;border-radius:6px;font-size:13px;font-weight:500;cursor:pointer;border:1px solid var(--magpie-border,#30363d);width:100%}
+  .btn-primary{background:#238636;color:#fff}
   .btn-primary:hover{background:#2ea043}
-  .btn-outline{background:transparent;color:var(--magpie-text,#c9d1d9);width:100%}
-  .btn-outline:hover{background:var(--magpie-card-hover,#21262d)}
   .btn-danger{background:transparent;color:#f85149}
   .btn-danger:hover{background:#2d1115}
-  .msg{font-size:13px;padding:8px;border-radius:6px;margin-top:8px;display:none}
-  .msg.ok{display:block;background:#033a16;border:1px solid #196c2e;color:#3fb950}
-  .msg.err{display:block;background:#2d1115;border:1px solid #82262b;color:#f85149}
-  .toggle{position:relative;display:inline-block;width:36px;height:20px}
-  .toggle input{opacity:0;width:0;height:0;margin:0}
-  .toggle .slider{position:absolute;cursor:pointer;top:0;left:0;right:0;bottom:0;background:#30363d;border-radius:20px;transition:.2s}
-  .toggle .slider:before{position:absolute;content:"";height:14px;width:14px;left:3px;bottom:3px;background:#c9d1d9;border-radius:50%;transition:.2s}
-  .toggle input:checked+.slider{background:#238636}
-  .toggle input:checked+.slider:before{transform:translateX(16px)}
+  .hint{font-size:12px;color:var(--magpie-muted,#8b949e);text-align:center;padding:8px 0}
   .provider-name{font-size:13px;font-weight:500}
-  .hint{font-size:12px;color:var(--magpie-muted,#8b949e);text-align:center;padding:12px 0}
-  .cancel{font-size:12px;color:var(--magpie-muted,#8b949e);text-align:center;cursor:pointer;margin-top:8px}
-  .cancel:hover{color:var(--magpie-text,#c9d1d9)}
+  .status{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+  .status.online{background:#3fb950}
 </style>
 </head>
 <body>
-<!-- unauthenticated: status card -->
-<div id="unauth" class="card" style="display:none">
+<div class="card">
   <h2>Magpie Share</h2>
-  <div class="row">
-    <span>状态</span>
-    <span><span class="status offline"></span>未接入平台</span>
-  </div>
-  <p class="hint">登录后可将此电脑的供应商共享给平台使用</p>
-  <button class="btn-primary" id="btnShowLogin">登录平台</button>
+  <p class="hint">将此电脑的供应商共享给平台</p>
+  <button class="btn-primary" id="btnLogin">登录平台</button>
+  <button class="btn-danger" id="btnLogout" style="margin-top:8px;display:none">退出登录</button>
 </div>
-<!-- login form, hidden by default -->
-<div id="loginForm" class="card" style="display:none">
-  <h2>登录平台</h2>
-  <label for="u">用户名</label>
-  <input id="u" placeholder="3-32 位字母/数字">
-  <label for="p">密码</label>
-  <input id="p" type="password" placeholder="输入密码">
-  <button class="btn-primary" id="btnLogin">登录 / 注册</button>
-  <div class="cancel" id="btnCancel">取消</div>
-  <div id="msg" class="msg"></div>
-</div>
-<!-- authenticated: dashboard -->
-<div id="dashboard" style="display:none">
-  <div class="card">
-    <h2>连接状态</h2>
-    <div class="row">
-      <span>用户</span>
-      <span id="dbUser" style="font-weight:500">—</span>
-    </div>
-    <div class="row">
-      <span>中继</span>
-      <span><span id="dbDot" class="status offline"></span><span id="dbStatus">未连接</span></span>
-    </div>
-    <button class="btn-danger" id="btnLogout" style="margin-top:8px;width:100%">退出登录</button>
-  </div>
-  <div class="card">
-    <h2>可用供应商</h2>
-    <div id="providerList"><p class="hint">加载中...</p></div>
-  </div>
+<div class="card" id="providersCard" style="display:none">
+  <h2>本机供应商</h2>
+  <div id="providerList"><p class="hint">加载中...</p></div>
 </div>
 </body>
 </html>
