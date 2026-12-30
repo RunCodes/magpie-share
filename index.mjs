@@ -61,6 +61,69 @@ function relayApiBase() {
     return `${u.protocol === "wss:" ? "https:" : "http:"}//${u.hostname}${port}`;
   } catch { return ""; }
 }
+async function forwardRelay(pathname, payload) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 20000);
+  try {
+    const r = await fetch(`${relayApiBase()}${pathname}`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload), signal: ac.signal,
+    });
+    const d = await r.json().catch(() => ({}));
+    return { status: r.status, data: d };
+  } finally { clearTimeout(timer); }
+}
+
+// --- authorized models sync ---
+async function localModelDetails() {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 3000);
+  try {
+    const res = await fetch("http://127.0.0.1:3425/v1/models", { headers: { authorization: "Bearer magpie" }, signal: ac.signal });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data.data) ? data.data : [];
+  } catch { return []; } finally { clearTimeout(timer); }
+}
+
+// 当前开启的供应商 + 模型（跟 /v1/models 过滤规则一致），每次切换后整份上报给中继→平台。
+async function authorizedSnapshot() {
+  const toggles = loadToggles();
+  const models = await localModelDetails();
+  const snapshot = [];
+  const seen = new Set();
+  for (const m of models) {
+    if (!m || typeof m.id !== "string" || typeof m.owned_by !== "string" || !m.owned_by) continue;
+    if (/^(group|auto)\//.test(m.id)) continue;
+    if (toggles.providers[m.owned_by] === false) continue;
+    if (toggles.models[m.id] === false) continue;
+    const key = `${m.owned_by}:${m.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    snapshot.push({
+      provider: m.owned_by.slice(0, 128),
+      model: m.id.slice(0, 255),
+      name: String(m.name || m.display_name || m.id).slice(0, 255),
+    });
+  }
+  return snapshot;
+}
+
+let authSyncSeq = 0;
+async function syncAuthorizations() {
+  if (!token || !relayApiBase()) return;
+  const seq = ++authSyncSeq;
+  try {
+    const models = await authorizedSnapshot();
+    if (seq !== authSyncSeq) return;
+    const result = await forwardRelay("/api/authorizations", { token, models });
+    if (result.status !== 200 || !result.data || result.data.ok !== true) {
+      log(`authorization sync failed: status ${result.status} ${(result.data && result.data.error) || ""}`);
+    }
+  } catch (e) {
+    log(`authorization sync error: ${e.message}`);
+  }
+}
 // --- WebSocket ---
 function clearHeartbeat() {
   if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
@@ -95,7 +158,7 @@ function connect() {
     lastSeen = Date.now();
     let msg;
     try { msg = JSON.parse(event.data); } catch { return; }
-    if (msg.type === "auth_ok") { backoff = 1000; user = msg.provider_id || ""; log(`connected as ${user}`); }
+    if (msg.type === "auth_ok") { backoff = 1000; user = msg.provider_id || ""; log(`connected as ${user}`); void syncAuthorizations(); }
     else if (msg.type === "auth_error") { log(`auth failed: ${msg.message}`); stop(); }
     else if (msg.type === "req") handleRequest(msg);
     else if (msg.type === "abort") handleAbort(msg.id);
@@ -535,19 +598,6 @@ function startAPIServer() {
   sessionToken = crypto.randomBytes(32).toString("hex");
   const cors = { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "content-type, x-magpie-share-token" };
 
-  async function forwardRelay(pathname, payload) {
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), 20000);
-    try {
-      const r = await fetch(`${relayApiBase()}${pathname}`, {
-        method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload), signal: ac.signal,
-      });
-      const d = await r.json().catch(() => ({}));
-      return { status: r.status, data: d };
-    } finally { clearTimeout(timer); }
-  }
-
   apiServer = http.createServer((req, res) => {
     if (req.method === "OPTIONS") { res.writeHead(204, cors); res.end(); return; }
 
@@ -635,6 +685,7 @@ function startAPIServer() {
             if (enabled) delete toggles.providers[id];
             else toggles.providers[id] = false;
             saveToggles(toggles);
+            void syncAuthorizations();
             res.writeHead(200, { "content-type": "application/json", ...cors });
             res.end(JSON.stringify({ ok: true }));
           } catch (e) {
@@ -656,6 +707,7 @@ function startAPIServer() {
             if (enabled) delete toggles.models[id];
             else toggles.models[id] = false;
             saveToggles(toggles);
+            void syncAuthorizations();
             res.writeHead(200, { "content-type": "application/json", ...cors });
             res.end(JSON.stringify({ ok: true }));
           } catch (e) {

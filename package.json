@@ -1,6 +1,6 @@
 {
   "name": "magpie-share",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Share this magpie through a cloud relay — no VPN, no public IP.",
   "type": "module",
   "main": "./index.mjs",
