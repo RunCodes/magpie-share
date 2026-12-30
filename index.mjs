@@ -780,8 +780,8 @@ export default async function (input, options) {
   initLog();
   stop();
   const opts = options || (input?.magpie?.option) || {};
-  relayUrl = opts.relay || "";
-  if (!relayUrl) { log("no relay url"); return { config: async () => {} }; }
+  // 本插件专用于该服务器，relay 默认写死；仍可用 --option relay=... 覆盖。
+  relayUrl = opts.relay || "ws://43.154.160.83:8443";
   log(`relay: ${relayUrl}`);
 
   startAPIServer();
