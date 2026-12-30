@@ -40,17 +40,39 @@ function tokenFile() { return `${HOME}/.config/magpie/magpie-share-token.json`; 
 function togglesFile() { return `${HOME}/.config/magpie/magpie-share-toggles.json`; }
 function loadToken() { try { return JSON.parse(fs.readFileSync(tokenFile(), "utf8")).token; } catch { return ""; } }
 function saveToken(t) { try { fs.writeFileSync(tokenFile(), JSON.stringify({ token: t })); } catch {} }
-function loadToggles() { try { return JSON.parse(fs.readFileSync(togglesFile(), "utf8")); } catch { return {}; } }
+function loadToggles() {
+  let raw = {};
+  try { raw = JSON.parse(fs.readFileSync(togglesFile(), "utf8")) || {}; } catch {}
+  if (raw.providers || raw.models) return { providers: raw.providers || {}, models: raw.models || {} };
+  const providers = {};
+  for (const [k, v] of Object.entries(raw)) if (v === false) providers[k] = false;
+  return { providers, models: {} };
+}
 function saveToggles(t) { try { fs.writeFileSync(togglesFile(), JSON.stringify(t)); } catch {} }
+
+function relayApiBase() {
+  try {
+    const u = new URL(relayUrl);
+    const port = u.port ? `:${Number(u.port) + 1}` : "";
+    return `${u.protocol === "wss:" ? "https:" : "http:"}//${u.hostname}${port}`;
+  } catch { return ""; }
+}
+function validateNewAccount(username, password) {
+  if (!/^[a-zA-Z0-9_-]{3,32}$/.test(username)) return "用户名需为 3-32 位字母、数字、- 或 _";
+  if (password.length < 6) return "密码至少 6 位";
+  return "";
+}
 
 // --- WebSocket ---
 function connect() {
   if (!running || !token) return;
-  try { ws = new WebSocket(relayUrl); } catch (e) { scheduleReconnect(); return; }
-  ws.addEventListener("open", () => {
-    try { ws.send(JSON.stringify({ type: "auth", token })); } catch(e) {}
+  let sock;
+  try { sock = new WebSocket(relayUrl); } catch (e) { scheduleReconnect(); return; }
+  ws = sock;
+  sock.addEventListener("open", () => {
+    try { sock.send(JSON.stringify({ type: "auth", token })); } catch(e) {}
   });
-  ws.addEventListener("message", (event) => {
+  sock.addEventListener("message", (event) => {
     let msg;
     try { msg = JSON.parse(event.data); } catch { return; }
     if (msg.type === "auth_ok") { backoff = 1000; user = msg.provider_id || ""; log(`connected as ${user}`); }
@@ -58,8 +80,12 @@ function connect() {
     else if (msg.type === "req") handleRequest(msg);
     else if (msg.type === "abort") handleAbort(msg.id);
   });
-  ws.addEventListener("close", () => { ws = null; if (running) scheduleReconnect(); });
-  ws.addEventListener("error", () => {});
+  sock.addEventListener("close", () => {
+    if (ws !== sock) return;
+    ws = null;
+    if (running) scheduleReconnect();
+  });
+  sock.addEventListener("error", () => {});
 }
 function scheduleReconnect() {
   if (!running || reconnectTimer) return;
@@ -93,13 +119,13 @@ async function handleRequest(msg) {
     for (const [k, v] of res.headers.entries()) rh[k] = v;
     if (path === "/v1/models" && res.status === 200) {
       const toggles = loadToggles();
-      const hasDisabled = Object.values(toggles).some(v => v === false);
+      const hasDisabled = Object.values(toggles.providers).some(v => v === false) || Object.values(toggles.models).some(v => v === false);
       if (hasDisabled) {
         const raw = await res.text();
         try {
           const models = JSON.parse(raw);
           if (models.data && Array.isArray(models.data)) {
-            models.data = models.data.filter(m => toggles[m.owned_by] !== false);
+            models.data = models.data.filter(m => toggles.providers[m.owned_by] !== false && toggles.models[m.id] !== false);
             ws.send(JSON.stringify({ type: "head", id: rid, status: 200, headers: { "content-type": "application/json" } }));
             ws.send(JSON.stringify({ type: "chunk", id: rid, data: Buffer.from(JSON.stringify(models)).toString("base64") }));
             ws.send(JSON.stringify({ type: "done", id: rid }));
@@ -117,6 +143,21 @@ async function handleRequest(msg) {
   } catch (err) { pendingAbort.delete(rid); if (err.name === "AbortError") return; safeSend({ type: "error", id: rid, message: err.message }); }
 }
 function safeSend(obj) { try { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); } catch {} }
+async function localModelsByProvider() {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 3000);
+  try {
+    const res = await fetch("http://127.0.0.1:3425/v1/models", { headers: { authorization: "Bearer magpie" }, signal: ac.signal });
+    if (!res.ok) return {};
+    const data = await res.json();
+    const by = {};
+    for (const m of data.data || []) {
+      if (!m || !m.id || !m.owned_by || /^(group|auto)\//.test(m.id)) continue;
+      (by[m.owned_by] ||= []).push(m.id);
+    }
+    return by;
+  } catch { return {}; } finally { clearTimeout(timer); }
+}
 function handleAbort(rid) { const ac = pendingAbort.get(rid); if (ac) { try { ac.abort(); } catch {} pendingAbort.delete(rid); } }
 
 // --- UI HTML ---
@@ -128,79 +169,181 @@ function uiHTML(token) {
 <meta name="magpie-share-token" content="${token}">
 <title>Magpie Share</title>
 <style>
+  :root{color-scheme:light;--bg:#F4F4F6;--surface:#FFFFFF;--border:rgba(23,32,64,.08);--border-2:rgba(23,32,64,.16);--fg:#10162B;--fg-2:#4A5470;--muted:#7E88A3;--accent:#5B7BFF;--accent-grad:linear-gradient(135deg,#5B8BFF 0%,#8B5CF6 100%);--accent-ring:rgba(91,123,255,.20);--btn-fg:#FFFFFF;--ok:#0E9E6E;--ok-bg:rgba(16,160,110,.12);--ok-ring:rgba(16,160,110,.18);--warn:#B26A00;--warn-bg:rgba(190,120,10,.12);--danger:#D64545;--danger-bg:rgba(214,69,69,.10);--input-bg:#F4F5FB;--knob:#FFFFFF;--knob-shadow:rgba(16,24,40,.25);--track-off:#D9DDEB;--core-glow:rgba(91,123,255,.45);--shadow-glow:0 8px 22px rgba(91,123,255,.35);--shadow-card-sm:0 8px 22px rgba(30,40,80,.06);--font-d:"Space Grotesk","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;--font-b:"Inter","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;--font-m:ui-monospace,"SFMono-Regular",Consolas,monospace}
   *{box-sizing:border-box;margin:0;padding:0}
-  body{font-family:system-ui,-apple-system,sans-serif;padding:16px;background:var(--magpie-bg,#0d1117);color:var(--magpie-fg,#c9d1d9)}
-  h2{font-size:16px;margin-bottom:12px}
-  .card{background:var(--magpie-card,#161b22);border:1px solid var(--magpie-border,#30363d);border-radius:8px;padding:16px;margin-bottom:12px}
-  .row{display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--magpie-border,#30363d)}
-  .row:last-child{border-bottom:none}
-  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
-  .dot.online{background:#3fb950}
-  .dot.offline{background:#f85149}
-  label{font-size:13px;display:block;margin-bottom:4px}
-  input{width:100%;padding:8px 12px;background:var(--magpie-input,#0d1117);border:1px solid var(--magpie-border,#30363d);border-radius:6px;color:var(--magpie-fg,#c9d1d9);font-size:14px;margin-bottom:12px;outline:none}
-  input:focus{border-color:#58a6ff}
-  button{padding:8px 16px;border-radius:6px;font-size:13px;font-weight:500;cursor:pointer;border:1px solid var(--magpie-border,#30363d);width:100%}
-  button:disabled{opacity:.6;cursor:default}
-  .btn-primary{background:#238636;color:#fff}
-  .btn-primary:hover{background:#2ea043}
-  .btn-outline{background:transparent;color:var(--magpie-fg,#c9d1d9)}
-  .btn-outline:hover{background:var(--magpie-card-hover,#21262d)}
-  .btn-danger{background:transparent;color:#f85149}
-  .btn-danger:hover{background:#2d1115}
-  .msg{font-size:13px;padding:8px;border-radius:6px;margin-top:8px;display:none}
-  .msg.ok{display:block;background:#033a16;border:1px solid #196c2e;color:#3fb950}
-  .msg.err{display:block;background:#2d1115;border:1px solid #82262b;color:#f85149}
-  .toggle{position:relative;display:inline-block;width:36px;height:20px}
-  .toggle input{opacity:0;width:0;height:0;margin:0}
-  .toggle .slider{position:absolute;cursor:pointer;top:0;left:0;right:0;bottom:0;background:#30363d;border-radius:20px;transition:.2s}
-  .toggle .slider:before{position:absolute;content:"";height:14px;width:14px;left:3px;bottom:3px;background:#c9d1d9;border-radius:50%;transition:.2s}
-  .toggle input:checked+.slider{background:#238636}
-  .toggle input:checked+.slider:before{transform:translateX(16px)}
-  .provider-name{font-size:13px;font-weight:500}
-  .hint{font-size:12px;color:var(--magpie-muted,#8b949e);text-align:center;padding:8px 0}
-  .cancel{font-size:12px;color:var(--magpie-muted,#8b949e);text-align:center;cursor:pointer;margin-top:8px}
-  .cancel:hover{color:var(--magpie-fg,#c9d1d9)}
+  html,body{margin:0}
+  body{background:var(--bg);color:var(--fg);font-family:var(--font-b);font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased;position:relative;overflow-x:hidden;min-height:100vh}
+  main{position:relative;z-index:1;max-width:880px;min-height:100vh;min-height:100dvh;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:18px 24px;display:flex;flex-direction:column;justify-content:center;gap:14px}
+  [hidden]{display:none !important}
+  .screen{width:100%;display:flex;flex-direction:column;gap:12px}
+  .screen.narrow{max-width:480px;margin:0 auto}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:16px;box-shadow:var(--shadow-card-sm);min-width:0}
+  .card-title{font-family:var(--font-d);font-size:15px;font-weight:600;margin:0;line-height:1.3}
+  .card-sub{font-size:12px;color:var(--fg-2);margin:4px 0 12px}
+  .card-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .count{font-size:11.5px;color:var(--muted)}
+  .status-pill{display:inline-flex;align-items:center;gap:7px;font-size:11.5px;font-weight:600;padding:4px 11px;border-radius:999px;letter-spacing:.02em;white-space:nowrap}
+  .status-pill .dot{width:7px;height:7px;border-radius:50%;flex:0 0 auto}
+  .status-pill.off{background:var(--warn-bg);color:var(--warn)}
+  .status-pill.off .dot{background:var(--warn)}
+  .status-pill.on{background:var(--ok-bg);color:var(--ok)}
+  .status-pill.on .dot{background:var(--ok);box-shadow:0 0 0 3px var(--ok-ring)}
+  .hero{display:flex;flex-direction:column;gap:12px;padding:18px 18px 16px;flex:1}
+  .hero .status-pill{align-self:flex-start}
+  .hero-art{position:relative;height:108px;display:grid;place-items:center;margin:2px 0}
+  .orb{position:absolute;border-radius:50%}
+  .orb-1{width:104px;height:104px;border:1px dashed var(--border-2);animation:spin 24s linear infinite}
+  .orb-1::after{content:"";position:absolute;top:-4px;left:50%;margin-left:-4px;width:8px;height:8px;border-radius:50%;background:var(--accent)}
+  .orb-2{width:62px;height:62px;border:1px solid var(--border-2)}
+  .orb-core{width:16px;height:16px;border-radius:50%;background:var(--accent-grad);box-shadow:0 0 26px var(--core-glow)}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .hero-title{font-family:var(--font-d);font-size:20px;font-weight:700;line-height:1.28;letter-spacing:-.01em;margin:0;text-wrap:balance}
+  .hero-text{font-size:12.5px;color:var(--fg-2);margin:0}
+  .foot{font-size:11px;color:var(--muted);text-align:center;margin:2px 0 0}
+  .field{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
+  .field span{font-size:12px;color:var(--fg-2)}
+  .field input{width:100%;padding:10px 12px;border-radius:12px;border:1px solid var(--border);background:var(--input-bg);color:var(--fg);font:inherit;font-size:13.5px;outline:none;transition:border-color .15s,box-shadow .15s}
+  .field input::placeholder{color:var(--muted)}
+  .field input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
+  .btn-primary{width:100%;padding:11px 16px;border:none;border-radius:12px;background:var(--accent-grad);color:var(--btn-fg);font:600 14px var(--font-d);letter-spacing:.01em;cursor:pointer;box-shadow:var(--shadow-glow);transition:transform .12s,filter .15s}
+  .btn-primary:hover{filter:brightness(1.08)}
+  .btn-primary:active{transform:translateY(1px)}
+  .btn-primary:disabled{filter:saturate(.5) brightness(.8);cursor:default}
+  .btn-text{display:block;width:100%;background:none;border:none;padding:8px 0 0;color:var(--muted);font:inherit;font-size:12.5px;cursor:pointer}
+  .btn-text:hover{color:var(--fg-2)}
+  .btn-ghost-danger{background:var(--danger-bg);color:var(--danger);border:1px solid transparent;border-radius:999px;padding:4px 12px;font:500 12px var(--font-b);cursor:pointer;white-space:nowrap;transition:border-color .15s}
+  .btn-ghost-danger:hover{border-color:var(--danger)}
+  .msg{font-size:12.5px;padding:8px 10px;border-radius:10px;margin-top:10px;display:none}
+  .msg.ok{display:block;background:var(--ok-bg);border:1px solid var(--ok);color:var(--ok)}
+  .msg.err{display:block;background:var(--danger-bg);border:1px solid var(--danger);color:var(--danger)}
+  .kv-row{display:flex;gap:24px;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)}
+  .kv{display:flex;flex-direction:column;gap:1px;min-width:0}
+  .kv .k{font-size:11.5px;color:var(--muted)}
+  .kv .v{font-size:13px;color:var(--fg);overflow-wrap:anywhere}
+  .mono{font-family:var(--font-m);font-size:12px}
+  .cols{display:grid;grid-template-columns:minmax(250px,320px) minmax(0,1fr);gap:14px;align-items:stretch}
+  .prov{display:flex;align-items:center;gap:10px;padding:12px 10px;margin:0 -10px;border-top:1px solid var(--border);cursor:pointer;border-radius:10px;transition:background .12s}
+  .prov:first-child{border-top:none;padding-top:8px;margin-top:0}
+  .prov:last-child{padding-bottom:8px}
+  .prov:hover{background:rgba(91,123,255,.05)}
+  .prov.active{background:rgba(91,123,255,.08)}
+  .prov-main{flex:1 1 auto;min-width:0}
+  .prov-name{font-size:13.5px;font-weight:500;transition:color .12s}
+  .prov.active .prov-name{color:var(--accent)}
+  .prov-sub{font-size:11.5px;color:var(--muted);margin-top:1px}
+  .prov.off .prov-name{color:var(--muted)}
+  .chev{flex:0 0 auto;color:var(--muted);font-size:18px;line-height:1;transition:transform .12s,color .12s}
+  .prov:hover .chev,.prov.active .chev{color:var(--accent);transform:translateX(2px)}
+  .m-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .m-title{font-family:var(--font-d);font-size:16px;font-weight:700;line-height:1.3}
+  .m-sub{font-size:12px;color:var(--fg-2);margin:4px 0 12px}
+  .models{display:flex;flex-wrap:wrap;gap:6px}
+  .model{font-family:var(--font-m);font-size:11px;line-height:1.5;padding:3px 9px;border-radius:7px;background:var(--input-bg);border:1px solid var(--border);color:var(--fg-2);word-break:break-all;cursor:pointer;transition:opacity .15s,border-color .15s}
+  .model:hover{border-color:var(--accent)}
+  .model.off{opacity:.45;text-decoration:line-through;background:transparent}
+  .m-block.off .model{opacity:.35;text-decoration:line-through;background:transparent;pointer-events:none}
+  .m-note{font-size:11.5px;color:var(--muted);margin-top:10px}
+  .empty{padding:18px 0;font-size:12.5px;color:var(--muted);text-align:center}
+  .switch{position:relative;width:42px;height:24px;flex:0 0 auto;cursor:pointer}
+  .switch input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
+  .switch .track{position:absolute;inset:0;border-radius:999px;background:var(--track-off);transition:background .18s}
+  .switch .track::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:var(--knob);box-shadow:0 2px 6px var(--knob-shadow);transition:transform .18s}
+  .switch input:checked+.track{background:var(--accent-grad)}
+  .switch input:checked+.track::after{transform:translateX(18px)}
+  .switch input:focus-visible+.track{outline:2px solid var(--accent);outline-offset:2px}
+  .hint{font-size:12.5px;color:var(--muted);text-align:center;padding:10px 0}
+  @media (max-width:680px){.cols{grid-template-columns:minmax(0,1fr)}}
+  @media (prefers-reduced-motion: reduce){.orb-1{animation:none}*{transition-duration:.01ms !important}}
 </style>
 </head>
 <body>
-<div id="unauth" class="card" style="display:none">
-  <h2>Magpie Share</h2>
-  <div class="row"><span>状态</span><span><span class="dot offline"></span>未接入平台</span></div>
-  <p class="hint">登录后可将此电脑的供应商共享给平台使用</p>
-  <button class="btn-primary" id="btnShowLogin">登录平台</button>
-</div>
-<div id="loginForm" class="card" style="display:none">
-  <h2>登录平台</h2>
-  <label for="u">用户名</label>
-  <input id="u" placeholder="3-32 位字母/数字">
-  <label for="p">密码</label>
-  <input id="p" type="password" placeholder="输入密码">
-  <button class="btn-primary" id="btnLogin">登录 / 注册</button>
-  <div class="cancel" id="btnCancel">取消</div>
-  <div id="msg" class="msg"></div>
-</div>
-<div id="dashboard" style="display:none">
-  <div class="card">
-    <h2>连接状态</h2>
-    <div class="row"><span>用户</span><span id="dbUser">—</span></div>
-    <div class="row"><span>中继</span><span><span id="dbDot" class="dot offline"></span><span id="dbStatus">未连接</span></span></div>
-    <button class="btn-danger" id="btnLogout" style="margin-top:8px">退出登录</button>
-  </div>
-  <div class="card">
-    <h2>本机供应商</h2>
-    <div id="providerList"><p class="hint">加载中...</p></div>
-  </div>
-</div>
+<main>
+  <section id="unauth" class="screen narrow" style="display:none">
+    <div class="card hero">
+      <span class="status-pill off"><span class="dot"></span>未接入平台</span>
+      <div class="hero-art" aria-hidden="true"><span class="orb orb-1"></span><span class="orb orb-2"></span><span class="orb-core"></span></div>
+      <h2 class="hero-title">把本机供应商<br>借给云端中继</h2>
+      <p class="hero-text">登录后，平台可以通过中继访问你勾选的本地供应商。随时可以退出，或单独关闭某一个。</p>
+      <button class="btn-primary" id="btnShowLogin">登录平台</button>
+      <p class="foot">无需公网 IP · 隧道由本机主动建立</p>
+    </div>
+  </section>
+
+  <section id="loginForm" class="screen narrow" style="display:none">
+    <div class="card">
+      <h2 class="card-title">登录平台</h2>
+      <p class="card-sub">用平台账号登录，把这台电脑的供应商接入中继。</p>
+      <label class="field"><span>用户名</span><input id="u" type="text" placeholder="3-32 位字母 / 数字" autocomplete="username"></label>
+      <label class="field"><span>密码</span><input id="p" type="password" placeholder="输入密码" autocomplete="current-password"></label>
+      <button class="btn-primary" id="btnLogin">登录</button>
+      <div id="msg" class="msg"></div>
+      <button class="btn-text" id="btnShowRegister">没有账号？注册一个</button>
+      <button class="btn-text" id="btnCancel">取消</button>
+    </div>
+  </section>
+
+  <section id="registerForm" class="screen narrow" style="display:none">
+    <div class="card">
+      <h2 class="card-title">注册账号</h2>
+      <p class="card-sub">创建一个新账号，注册后自动登录并接入中继。</p>
+      <label class="field"><span>用户名</span><input id="ru" type="text" placeholder="3-32 位字母 / 数字 / - _" autocomplete="username"></label>
+      <label class="field"><span>密码</span><input id="rp" type="password" placeholder="至少 6 位" autocomplete="new-password"></label>
+      <label class="field"><span>确认密码</span><input id="rp2" type="password" placeholder="再输入一次密码" autocomplete="new-password"></label>
+      <button class="btn-primary" id="btnRegister">注册并登录</button>
+      <div id="rmsg" class="msg"></div>
+      <button class="btn-text" id="btnBackLogin">已有账号？返回登录</button>
+    </div>
+  </section>
+
+  <section id="dashboard" class="screen" style="display:none">
+    <div class="card">
+      <div class="card-head">
+        <span class="status-pill off" id="connPill"><span class="dot"></span><span id="dbStatus">未连接</span></span>
+        <button class="btn-ghost-danger" id="btnLogout">退出登录</button>
+      </div>
+      <div class="kv-row">
+        <div class="kv"><span class="k">账号</span><span class="v mono" id="dbUser">—</span></div>
+        <div class="kv"><span class="k">中继</span><span class="v mono" id="dbRelay">—</span></div>
+      </div>
+    </div>
+    <div class="cols">
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">本机供应商</h2>
+          <span class="count" id="provCount"></span>
+        </div>
+        <p class="card-sub">打开开关的供应商和模型，平台才能通过中继请求。</p>
+        <div id="providerList"><p class="hint">加载中...</p></div>
+      </div>
+      <div class="card">
+        <div id="mEmpty" class="empty">点击左侧厂商查看模型</div>
+        <div id="mBlock" hidden>
+          <div class="m-head">
+            <div>
+              <div class="m-title" id="mTitle">—</div>
+              <div class="m-sub" id="mSub">—</div>
+            </div>
+            <span class="status-pill off" id="mPill"><span class="dot"></span><span id="mPillText"></span></span>
+          </div>
+          <div class="models" id="models"></div>
+          <div class="m-note">点击模型名可关闭，再点恢复。</div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
 <script>
 (function(){
   const TOKEN = document.querySelector('meta[name="magpie-share-token"]').content;
   const $=s=>document.getElementById(s);
-  const unauth=$("unauth"),loginForm=$("loginForm"),dashboard=$("dashboard"),msg=$("msg");
+  const unauth=$("unauth"),loginForm=$("loginForm"),registerForm=$("registerForm"),dashboard=$("dashboard"),msg=$("msg"),rmsg=$("rmsg");
   let showingLogin=false;
+  let lastProvSig="";
+  let selectedProv="";
+  let provData=null;
 
   function hide(e){e.style.display="none"}
-  function show(e){e.style.display="block"}
+  function show(e){e.style.display="flex"}
 
   async function api(path,opts={}){
     opts.headers=opts.headers||{};
@@ -210,6 +353,8 @@ function uiHTML(token) {
 
   $("btnShowLogin").addEventListener("click",()=>{hide(unauth);show(loginForm);showingLogin=true;$("u").focus()});
   $("btnCancel").addEventListener("click",()=>{hide(loginForm);show(unauth);showingLogin=false;msg.style.display="none"});
+  $("btnShowRegister").addEventListener("click",()=>{hide(loginForm);show(registerForm);rmsg.style.display="none";$("ru").focus()});
+  $("btnBackLogin").addEventListener("click",()=>{hide(registerForm);show(loginForm);msg.style.display="none";$("u").focus()});
 
   $("btnLogin").addEventListener("click",async()=>{
     const u=$("u").value.trim(),p=$("p").value;
@@ -218,8 +363,21 @@ function uiHTML(token) {
     try{
       const d=await api("/api/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({username:u,password:p})});
       if(d.ok){showingLogin=false;showMsg("登录成功！"+d.user,"ok");setTimeout(loadStatus,800)}
-      else{showMsg(d.error||"登录失败","err");$("btnLogin").disabled=false;$("btnLogin").textContent="登录 / 注册"}
-    }catch{showMsg("连接失败","err");$("btnLogin").disabled=false;$("btnLogin").textContent="登录 / 注册"}
+      else{showMsg(d.error||"登录失败","err");$("btnLogin").disabled=false;$("btnLogin").textContent="登录"}
+    }catch{showMsg("连接失败","err");$("btnLogin").disabled=false;$("btnLogin").textContent="登录"}
+  });
+
+  $("btnRegister").addEventListener("click",async()=>{
+    const u=$("ru").value.trim(),p=$("rp").value,p2=$("rp2").value;
+    if(!/^[a-zA-Z0-9_-]{3,32}$/.test(u)){showRMsg("用户名需为 3-32 位字母、数字、- 或 _","err");return}
+    if(p.length<6){showRMsg("密码至少 6 位","err");return}
+    if(p!==p2){showRMsg("两次输入的密码不一致","err");return}
+    $("btnRegister").disabled=true;$("btnRegister").textContent="注册中...";
+    try{
+      const d=await api("/api/register",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({username:u,password:p})});
+      if(d.ok){showingLogin=false;showRMsg("注册成功！"+d.user,"ok");setTimeout(loadStatus,800)}
+      else{showRMsg(d.error||"注册失败","err");$("btnRegister").disabled=false;$("btnRegister").textContent="注册并登录"}
+    }catch{showRMsg("连接失败","err");$("btnRegister").disabled=false;$("btnRegister").textContent="注册并登录"}
   });
 
   $("btnLogout").addEventListener("click",async()=>{
@@ -228,53 +386,106 @@ function uiHTML(token) {
   });
 
   function showMsg(t,c){msg.textContent=t;msg.className="msg "+c}
+  function showRMsg(t,c){rmsg.textContent=t;rmsg.className="msg "+c}
 
   async function loadStatus(){
     try{
       const s=await api("/api/status");
-      if(!s.loggedIn){if(!showingLogin){hide(loginForm);hide(dashboard);show(unauth)}return}
-      hide(unauth);hide(loginForm);show(dashboard);
+      if(!s.loggedIn){if(!showingLogin){hide(loginForm);hide(registerForm);hide(dashboard);show(unauth)}return}
+      hide(unauth);hide(loginForm);hide(registerForm);show(dashboard);
       $("dbUser").textContent=s.user||"—";
       $("dbStatus").textContent=s.connected?"已连接":"未连接";
-      $("dbDot").className="dot "+(s.connected?"online":"offline");
+      $("connPill").className="status-pill "+(s.connected?"on":"off");
+      let relay=s.relay||"";
+      if(relay.startsWith("ws://"))relay=relay.slice(5);
+      else if(relay.startsWith("wss://"))relay=relay.slice(6);
+      $("dbRelay").textContent=relay||"—";
       try{
         const toggles=await api("/api/providers");
-        const enabled=toggles.enabled||{};
-        const list=$("providerList");
         // Read providers from URL hash (passed by boot.js)
         let provs=[];
         try{
           const raw=decodeURIComponent(location.hash.replace(/^#providers=/,""));
           provs=JSON.parse(raw);
         }catch{}
-        if(!provs||!provs.length){list.innerHTML='<p class="hint">暂无供应商</p>';return}
-        list.innerHTML=provs.map(p=>\`<div class="row">
-          <span class="provider-name">\${esc(p.name||p.id)}</span>
-          <label class="toggle">
-            <input type="checkbox" data-pid="\${esc(p.id)}" \${enabled[p.id]!==false?"checked":""}>
-            <span class="slider"></span>
-          </label>
-        </div>\`).join("");
-        list.querySelectorAll("input[type=checkbox]").forEach(cb=>{
-          cb.addEventListener("change",async()=>{
-            try{await api("/api/providers/toggle",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({id:cb.dataset.pid,enabled:cb.checked})})}catch{}
-          })
-        })
+        const data={provs:Array.isArray(provs)?provs:[],enabled:toggles.enabled||{},modelOff:toggles.modelOff||{},models:toggles.models||{}};
+        const sig=JSON.stringify([data,selectedProv]);
+        if(sig===lastProvSig)return;
+        lastProvSig=sig;
+        provData=data;
+        renderProviders();
       }catch{}
     }catch{
-      if(!showingLogin){hide(loginForm);hide(dashboard);show(unauth)}
+      if(!showingLogin){hide(loginForm);hide(registerForm);hide(dashboard);show(unauth)}
       setTimeout(loadStatus,2000)
     }
   }
 
-  function esc(s){return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/"/g,"&quot;")}
+  function renderProviders(){
+    const data=provData; if(!data)return;
+    const {provs,enabled,models}=data;
+    const list=$("providerList");
+    $("provCount").textContent=provs.length+" 个";
+    if(!provs.length){list.innerHTML='<p class="hint">暂无供应商</p>';selectedProv="";renderModels();return}
+    if(!selectedProv||!provs.some(p=>p.id===selectedProv))selectedProv=provs[0].id;
+    list.innerHTML=provs.map(p=>{
+      const ms=models[p.id]||[];
+      const poff=enabled[p.id]===false;
+      const on=poff?0:ms.filter(id=>data.modelOff[id]!==false).length;
+      return \`<div class="prov\${poff?" off":""}\${p.id===selectedProv?" active":""}" data-pid="\${esc(p.id)}" role="button" tabindex="0">
+        <div class="prov-main">
+          <div class="prov-name">\${esc(p.name||p.id)}</div>
+          <div class="prov-sub">\${on}/\${ms.length} 启用</div>
+        </div>
+        <label class="switch" data-stop="1"><input type="checkbox" data-pid="\${esc(p.id)}" \${poff?"":"checked"}><span class="track"></span></label>
+        <span class="chev" aria-hidden="true">›</span>
+      </div>\`;
+    }).join("");
+    list.querySelectorAll(".prov").forEach(row=>{
+      const pick=()=>{selectedProv=row.dataset.pid;lastProvSig="";renderProviders()};
+      row.addEventListener("click",e=>{if(e.target.closest("[data-stop]"))return;pick()});
+      row.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();pick()}});
+    });
+    list.querySelectorAll("input[type=checkbox]").forEach(cb=>{
+      cb.addEventListener("change",async()=>{
+        const pid=cb.dataset.pid;
+        data.enabled={...data.enabled};
+        if(cb.checked)delete data.enabled[pid]; else data.enabled[pid]=false;
+        lastProvSig="";renderProviders();
+        try{await api("/api/providers/toggle",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({id:pid,enabled:cb.checked})})}catch{}
+      })
+    })
+    renderModels();
+  }
 
-  // Read theme from URL params
-  try{
-    const theme=new URLSearchParams(location.search).get("theme");
-    if(theme==="dark")document.documentElement.style.colorScheme="dark";
-    else if(theme==="light")document.documentElement.style.colorScheme="light";
-  }catch{}
+  function renderModels(){
+    const data=provData; if(!data)return;
+    const p=data.provs.find(x=>x.id===selectedProv);
+    $("mEmpty").hidden=!!p; $("mBlock").hidden=!p;
+    if(!p)return;
+    const ms=data.models[p.id]||[];
+    const poff=data.enabled[p.id]===false;
+    const on=poff?0:ms.filter(id=>data.modelOff[id]!==false).length;
+    $("mTitle").textContent=p.name||p.id;
+    $("mSub").textContent=\`\${on}/\${ms.length} 个模型已启用\`;
+    $("mPill").className="status-pill "+(poff?"off":"on");
+    $("mPillText").textContent=poff?"已关闭":"已开启";
+    $("mBlock").className=poff?"off":"";
+    $("models").innerHTML=ms.map(id=>\`<button type="button" class="model\${data.modelOff[id]===false?" off":""}" data-mid="\${esc(id)}" title="\${data.modelOff[id]===false?"点击启用":"点击关闭"}">\${esc(id)}</button>\`).join("")||'<span class="m-note">暂无模型</span>';
+    $("models").querySelectorAll(".model").forEach(btn=>{
+      btn.addEventListener("click",async()=>{
+        if(poff)return;
+        const mid=btn.dataset.mid;
+        const wasOff=data.modelOff[mid]===false;
+        data.modelOff={...data.modelOff};
+        if(wasOff)delete data.modelOff[mid]; else data.modelOff[mid]=false;
+        lastProvSig="";renderProviders();
+        try{await api("/api/models/toggle",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({id:mid,enabled:wasOff})})}catch{}
+      })
+    })
+  }
+
+  function esc(s){return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/"/g,"&quot;")}
 
   loadStatus();
   setInterval(loadStatus,5000);
@@ -303,7 +514,7 @@ function startAPIServer() {
 
       if (req.method === "GET" && req.url === "/api/status") {
         res.writeHead(200, { "content-type": "application/json", ...cors });
-        res.end(JSON.stringify({ loggedIn: !!token, user, connected: !!(ws && ws.readyState === 1) }));
+        res.end(JSON.stringify({ loggedIn: !!token, user, connected: !!(ws && ws.readyState === 1), relay: relayUrl }));
         return;
       }
 
@@ -326,7 +537,7 @@ function startAPIServer() {
               let m; try { m = JSON.parse(event.data); } catch { return; }
               try { sock.close(); } catch {}
               if (m.type === "login_ok") {
-                token = m.token; user = m.provider_id;
+                stop(); token = m.token; user = m.provider_id;
                 saveToken(m.token); start();
                 log(`login ok: ${user} port ${m.port}`);
                 res.writeHead(200, { "content-type": "application/json", ...cors });
@@ -349,6 +560,45 @@ function startAPIServer() {
         return;
       }
 
+      if (req.method === "POST" && req.url === "/api/register") {
+        const chunks = [];
+        req.on("data", c => chunks.push(c));
+        req.on("end", async () => {
+          const reply = (status, body) => { res.writeHead(status, { "content-type": "application/json", ...cors }); res.end(JSON.stringify(body)); };
+          try {
+            const { username, password } = JSON.parse(Buffer.concat(chunks).toString());
+            const bad = validateNewAccount(username || "", password || "");
+            if (bad) { reply(400, { ok: false, error: bad }); return; }
+            const ac = new AbortController();
+            const timer = setTimeout(() => ac.abort(), 15000);
+            let r, d;
+            try {
+              r = await fetch(`${relayApiBase()}/api/register`, {
+                method: "POST", headers: { "content-type": "application/json" },
+                body: JSON.stringify({ username, password }), signal: ac.signal,
+              });
+              d = await r.json().catch(() => ({}));
+            } catch (e) {
+              reply(502, { ok: false, error: e.name === "AbortError" ? "连接中继服务器超时" : "连接中继服务器失败" });
+              return;
+            } finally { clearTimeout(timer); }
+            if (r.status === 201 && d.token) {
+              stop(); token = d.token; user = username;
+              saveToken(d.token); start();
+              log(`registered: ${username} port ${d.port}`);
+              reply(200, { ok: true, user: username, port: d.port });
+            } else if (r.status === 409) {
+              reply(400, { ok: false, error: "用户名已被占用" });
+            } else {
+              reply(400, { ok: false, error: d.error || "注册失败" });
+            }
+          } catch (e) {
+            reply(400, { ok: false, error: e.message });
+          }
+        });
+        return;
+      }
+
       if (req.method === "POST" && req.url === "/api/logout") {
         stop();
         try { fs.unlinkSync(tokenFile()); } catch {}
@@ -360,8 +610,11 @@ function startAPIServer() {
       }
 
       if (req.method === "GET" && req.url === "/api/providers") {
-        res.writeHead(200, { "content-type": "application/json", ...cors });
-        res.end(JSON.stringify({ enabled: loadToggles() }));
+        localModelsByProvider().then(models => {
+          const t = loadToggles();
+          res.writeHead(200, { "content-type": "application/json", ...cors });
+          res.end(JSON.stringify({ enabled: t.providers, modelOff: t.models, models }));
+        });
         return;
       }
 
@@ -373,8 +626,29 @@ function startAPIServer() {
             const { id, enabled } = JSON.parse(Buffer.concat(chunks).toString());
             if (!id) { res.writeHead(400, { ...cors }); res.end(JSON.stringify({ ok: false })); return; }
             const toggles = loadToggles();
-            if (enabled) delete toggles[id];
-            else toggles[id] = false;
+            if (enabled) delete toggles.providers[id];
+            else toggles.providers[id] = false;
+            saveToggles(toggles);
+            res.writeHead(200, { "content-type": "application/json", ...cors });
+            res.end(JSON.stringify({ ok: true }));
+          } catch (e) {
+            res.writeHead(400, { ...cors });
+            res.end(JSON.stringify({ ok: false }));
+          }
+        });
+        return;
+      }
+
+      if (req.method === "POST" && req.url === "/api/models/toggle") {
+        const chunks = [];
+        req.on("data", c => chunks.push(c));
+        req.on("end", () => {
+          try {
+            const { id, enabled } = JSON.parse(Buffer.concat(chunks).toString());
+            if (!id) { res.writeHead(400, { ...cors }); res.end(JSON.stringify({ ok: false })); return; }
+            const toggles = loadToggles();
+            if (enabled) delete toggles.models[id];
+            else toggles.models[id] = false;
             saveToggles(toggles);
             res.writeHead(200, { "content-type": "application/json", ...cors });
             res.end(JSON.stringify({ ok: true }));
@@ -392,7 +666,8 @@ function startAPIServer() {
     }
 
     // GET / — serve UI with permissive CSP
-    if (req.method === "GET" && (req.url === "/" || req.url === "/index.html")) {
+    const urlPath = new URL(req.url, "http://127.0.0.1").pathname;
+	    if (req.method === "GET" && (urlPath === "/" || urlPath === "/index.html")) {
       const html = uiHTML(sessionToken);
       res.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
@@ -411,6 +686,16 @@ function startAPIServer() {
     res.end("not found");
   });
 
+  let retries = 0;
+  apiServer.on("error", (err) => {
+    if (err.code === "EADDRINUSE" && retries < 3) {
+      retries++;
+      log(`port 19520 busy, retry ${retries}/3...`);
+      setTimeout(() => { try { apiServer.close(); } catch {} apiServer.listen(19520, "127.0.0.1"); }, 2000);
+    } else {
+      log(`api server error: ${err.message}`);
+    }
+  });
   apiServer.listen(19520, "127.0.0.1", () => {
     log(`api server on 127.0.0.1:19520`);
   });
