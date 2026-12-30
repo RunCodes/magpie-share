@@ -33,8 +33,10 @@
   if (lang) url.searchParams.set("lang", lang);
   url.hash = `providers=${encodeURIComponent(providers)}`;
 
-  // Navigate to local service (which sets permissive CSP)
-  location.replace(url.href);
+  // Give the local service a moment to finish binding before navigating:
+  // a refused navigation replaces this page with the browser's error page,
+  // so the navigation is one-shot (magpie's CSP forbids probing first).
+  setTimeout(() => location.replace(url.href), 250);
 })().catch(() => {
   location.replace(`http://127.0.0.1:${19520}/`);
 });

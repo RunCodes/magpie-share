@@ -686,17 +686,22 @@ function startAPIServer() {
     res.end("not found");
   });
 
+  // During a plugin reload the previous host may still hold the port for a
+  // moment; retry quickly so the gap without a listener stays tiny.
   let retries = 0;
   apiServer.on("error", (err) => {
-    if (err.code === "EADDRINUSE" && retries < 3) {
+    if (err.code === "EADDRINUSE" && retries < 600) {
       retries++;
-      log(`port 19520 busy, retry ${retries}/3...`);
-      setTimeout(() => { try { apiServer.close(); } catch {} apiServer.listen(19520, "127.0.0.1"); }, 2000);
+      if (retries === 1 || retries % 20 === 0) log(`port 19520 busy, retry ${retries}/600...`);
+      setTimeout(() => {
+        try { apiServer.listen(19520, "127.0.0.1"); } catch {}
+      }, 50);
     } else {
       log(`api server error: ${err.message}`);
     }
   });
   apiServer.listen(19520, "127.0.0.1", () => {
+    retries = 0;
     log(`api server on 127.0.0.1:19520`);
   });
 }
