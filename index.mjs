@@ -47,14 +47,35 @@ function togglesFile() { return `${HOME}/.config/magpie/magpie-share-toggles.jso
 function loadToken() { try { return JSON.parse(fs.readFileSync(tokenFile(), "utf8")).token; } catch { return ""; } }
 function saveToken(t) { try { fs.writeFileSync(tokenFile(), JSON.stringify({ token: t })); } catch {} }
 function loadToggles() {
-  let raw = {};
-  try { raw = JSON.parse(fs.readFileSync(togglesFile(), "utf8")) || {}; } catch {}
-  if (raw.providers || raw.models) return { providers: raw.providers || {}, models: raw.models || {} };
+  let raw = null;
+  try { raw = JSON.parse(fs.readFileSync(togglesFile(), "utf8")); } catch {}
+  if (!raw || typeof raw !== "object") return { providers: {}, models: {}, knownProviders: [] };
+  if (Array.isArray(raw.knownProviders)) return { providers: raw.providers || {}, models: raw.models || {}, knownProviders: raw.knownProviders };
+  // 老格式没有 knownProviders（null 表示待迁移）：第一次看到模型列表时把现有供应商都记为已知，保留原有开关状态。
+  if (raw.providers || raw.models) return { providers: raw.providers || {}, models: raw.models || {}, knownProviders: null };
   const providers = {};
   for (const [k, v] of Object.entries(raw)) if (v === false) providers[k] = false;
-  return { providers, models: {} };
+  return { providers, models: {}, knownProviders: null };
 }
 function saveToggles(t) { try { fs.writeFileSync(togglesFile(), JSON.stringify(t)); } catch {} }
+/** 新出现的供应商默认关闭共享，必须用户手动打开。 */
+function applyKnownProviders(toggles, providerIds) {
+  const ids = Array.from(new Set((providerIds || []).filter(id => typeof id === "string" && id)));
+  if (toggles.knownProviders === null) {
+    if (ids.length === 0) return false;
+    toggles.knownProviders = ids;
+    return true;
+  }
+  let changed = false;
+  for (const id of ids) {
+    if (!toggles.knownProviders.includes(id)) {
+      toggles.knownProviders.push(id);
+      toggles.providers[id] = false;
+      changed = true;
+    }
+  }
+  return changed;
+}
 
 function relayApiBase() {
   try {
@@ -92,6 +113,9 @@ async function localModelDetails() {
 async function authorizedSnapshot() {
   const toggles = loadToggles();
   const models = await localModelDetails();
+  if (applyKnownProviders(toggles, models.map(m => (m && typeof m.owned_by === "string" ? m.owned_by : "")))) {
+    saveToggles(toggles);
+  }
   const snapshot = [];
   const seen = new Set();
   for (const m of models) {
@@ -697,6 +721,7 @@ function startAPIServer() {
       if (req.method === "GET" && req.url === "/api/providers") {
         localModelsByProvider().then(models => {
           const t = loadToggles();
+          if (applyKnownProviders(t, Object.keys(models))) saveToggles(t);
           res.writeHead(200, { "content-type": "application/json", ...cors });
           res.end(JSON.stringify({ enabled: t.providers, modelOff: t.models, models }));
         });
@@ -711,6 +736,7 @@ function startAPIServer() {
             const { id, enabled } = JSON.parse(Buffer.concat(chunks).toString());
             if (!id) { res.writeHead(400, { ...cors }); res.end(JSON.stringify({ ok: false })); return; }
             const toggles = loadToggles();
+            if (Array.isArray(toggles.knownProviders) && !toggles.knownProviders.includes(id)) toggles.knownProviders.push(id);
             if (enabled) delete toggles.providers[id];
             else toggles.providers[id] = false;
             saveToggles(toggles);
