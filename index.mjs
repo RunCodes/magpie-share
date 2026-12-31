@@ -10,6 +10,8 @@ import crypto from "node:crypto";
 let ws = null;
 let reconnectTimer = null;
 let heartbeatTimer = null;
+let authSyncTimer = null;
+let lastAuthSignature = "";
 let lastSeen = 0;
 const HEARTBEAT_INTERVAL_MS = 15000;
 const HEARTBEAT_TIMEOUT_MS = 45000;
@@ -110,19 +112,29 @@ async function authorizedSnapshot() {
 }
 
 let authSyncSeq = 0;
-async function syncAuthorizations() {
+async function syncAuthorizations(force = false) {
   if (!token || !relayApiBase()) return;
   const seq = ++authSyncSeq;
   try {
     const models = await authorizedSnapshot();
     if (seq !== authSyncSeq) return;
+    const signature = JSON.stringify(models);
+    if (!force && signature === lastAuthSignature) return;
     const result = await forwardRelay("/api/authorizations", { token, models });
-    if (result.status !== 200 || !result.data || result.data.ok !== true) {
+    if (result.status === 200 && result.data && result.data.ok === true) {
+      lastAuthSignature = signature;
+    } else {
       log(`authorization sync failed: status ${result.status} ${(result.data && result.data.error) || ""}`);
     }
   } catch (e) {
     log(`authorization sync error: ${e.message}`);
   }
+}
+function startAuthSyncTimer() {
+  if (authSyncTimer) return;
+  authSyncTimer = setInterval(() => {
+    if (running && token) void syncAuthorizations();
+  }, 15000);
 }
 // --- WebSocket ---
 function clearHeartbeat() {
@@ -158,7 +170,7 @@ function connect() {
     lastSeen = Date.now();
     let msg;
     try { msg = JSON.parse(event.data); } catch { return; }
-    if (msg.type === "auth_ok") { backoff = 1000; user = msg.provider_id || ""; log(`connected as ${user}`); void syncAuthorizations(); }
+    if (msg.type === "auth_ok") { backoff = 1000; user = msg.provider_id || ""; log(`connected as ${user}`); void syncAuthorizations(true); }
     else if (msg.type === "auth_error") { log(`auth failed: ${msg.message}`); stop(); }
     else if (msg.type === "req") handleRequest(msg);
     else if (msg.type === "abort") handleAbort(msg.id);
@@ -176,10 +188,11 @@ function scheduleReconnect() {
   reconnectTimer = setTimeout(() => { reconnectTimer = null; connect(); },
     Math.min(backoff = Math.min(backoff * 2, 30000), 30000));
 }
-function start() { running = true; connect(); }
+function start() { running = true; connect(); startAuthSyncTimer(); }
 function stop() {
   running = false; user = "";
   clearHeartbeat();
+  if (authSyncTimer) { clearInterval(authSyncTimer); authSyncTimer = null; }
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   if (ws) { try { ws.close(); } catch {} ws = null; }
   for (const ac of pendingAbort.values()) { try { ac.abort(); } catch {} }
@@ -424,7 +437,9 @@ function uiHTML(token) {
   async function api(path,opts={}){
     opts.headers=opts.headers||{};
     opts.headers["x-magpie-share-token"]=TOKEN;
-    return (await fetch(path,opts)).json();
+    const res=await fetch(path,opts);
+    if(res.status===401){location.reload();return {ok:false,error:"会话已刷新"}}
+    return res.json();
   }
 
   const PHONE_RE=/^1[3-9]\\d{9}$/;
@@ -473,14 +488,14 @@ function uiHTML(token) {
     $("btnLogin").disabled=true;$("btnLogin").textContent="提交中...";
     try{
       const d=await api("/api/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({phone:phone,code:code,challengeId:codeState.challengeId})});
-      if(d.ok){showingLogin=false;showMsg((d.registered?"注册成功，已登录！":"登录成功！")+d.user,"ok");setTimeout(loadStatus,800)}
+      if(d.ok){showingLogin=false;showMsg((d.registered?"注册成功，已登录！":"登录成功！")+d.user,"ok");$("btnLogin").disabled=false;$("btnLogin").textContent="登录 / 注册";setTimeout(loadStatus,800)}
       else{showMsg(d.error||"登录失败","err");$("btnLogin").disabled=false;$("btnLogin").textContent="登录 / 注册"}
     }catch{showMsg("连接失败","err");$("btnLogin").disabled=false;$("btnLogin").textContent="登录 / 注册"}
   });
 
   $("btnLogout").addEventListener("click",async()=>{
     try{await api("/api/logout",{method:"POST"})}catch{}
-    showingLogin=false;hide(dashboard);show(unauth);$("lu").value="";$("lc").value=""
+    showingLogin=false;hide(dashboard);show(unauth);$("lu").value="";$("lc").value="";$("btnLogin").disabled=false;$("btnLogin").textContent="登录 / 注册"
   });
 
   function showMsg(t,c){msg.textContent=t;msg.className="msg "+c}
@@ -499,13 +514,17 @@ function uiHTML(token) {
       $("dbRelay").textContent=relay||"—";
       try{
         const toggles=await api("/api/providers");
-        // Read providers from URL hash (passed by boot.js)
+        // Read providers from URL hash (passed by boot.js), and merge providers discovered from live /v1/models.
         let provs=[];
         try{
           const raw=decodeURIComponent(location.hash.replace(/^#providers=/,""));
           provs=JSON.parse(raw);
         }catch{}
-        const data={provs:Array.isArray(provs)?provs:[],enabled:toggles.enabled||{},modelOff:toggles.modelOff||{},models:toggles.models||{}};
+        const mergedProvs=Array.isArray(provs)?provs:[];
+        for(const pid of Object.keys(toggles.models||{})){
+          if(!mergedProvs.some(p=>p.id===pid))mergedProvs.push({id:pid,name:pid});
+        }
+        const data={provs:mergedProvs,enabled:toggles.enabled||{},modelOff:toggles.modelOff||{},models:toggles.models||{}};
         const sig=JSON.stringify([data,selectedProv]);
         if(sig===lastProvSig)return;
         lastProvSig=sig;
@@ -513,7 +532,6 @@ function uiHTML(token) {
         renderProviders();
       }catch{}
     }catch{
-      if(!showingLogin){hide(loginForm);hide(dashboard);show(unauth)}
       setTimeout(loadStatus,2000)
     }
   }
