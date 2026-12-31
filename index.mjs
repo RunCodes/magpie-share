@@ -6,11 +6,13 @@
 import fs from "node:fs";
 import http from "node:http";
 import crypto from "node:crypto";
+import { spawn } from "node:child_process";
 
 let ws = null;
 let reconnectTimer = null;
 let heartbeatTimer = null;
 let authSyncTimer = null;
+let keepAwakeChild = null;
 let lastAuthSignature = "";
 let lastSeen = 0;
 const HEARTBEAT_INTERVAL_MS = 15000;
@@ -212,11 +214,67 @@ function scheduleReconnect() {
   reconnectTimer = setTimeout(() => { reconnectTimer = null; connect(); },
     Math.min(backoff = Math.min(backoff * 2, 30000), 30000));
 }
-function start() { running = true; connect(); startAuthSyncTimer(); }
+// 登录期间阻止系统自动睡眠（允许息屏），避免息屏后进程挂起导致离线。
+function startKeepAwake() {
+  if (keepAwakeChild) return;
+  try {
+    let child;
+    if (process.platform === "win32") {
+      const script = [
+        'Add-Type -TypeDefinition @"',
+        "using System;",
+        "using System.Runtime.InteropServices;",
+        "public static class MagpieKeepAwake {",
+        '  [DllImport("kernel32.dll", SetLastError = true)]',
+        "  public static extern uint SetThreadExecutionState(uint esFlags);",
+        "}",
+        '"@',
+        "[void][MagpieKeepAwake]::SetThreadExecutionState([uint32]2147483649)",
+        "while ($true) {",
+        "  $line = [Console]::In.ReadLine()",
+        '  if ($null -eq $line -or $line -eq "stop") { break }',
+        "}",
+        "[void][MagpieKeepAwake]::SetThreadExecutionState([uint32]2147483648)",
+      ].join("\n");
+      const encoded = Buffer.from(script, "utf16le").toString("base64");
+      child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded], {
+        stdio: ["pipe", "ignore", "ignore"],
+        windowsHide: true,
+      });
+    } else if (process.platform === "darwin") {
+      child = spawn("caffeinate", ["-i", "-s"], { stdio: ["pipe", "ignore", "ignore"] });
+    } else {
+      child = spawn("systemd-inhibit", ["--what=idle:sleep", "--why=Magpie Share provider online", "--mode=block", "sleep", "infinity"], {
+        stdio: ["pipe", "ignore", "ignore"],
+      });
+    }
+    keepAwakeChild = child;
+    child.on("error", () => {
+      if (keepAwakeChild === child) keepAwakeChild = null;
+      log(`keep awake error: ${process.platform}`);
+    });
+    child.on("exit", () => {
+      if (keepAwakeChild === child) keepAwakeChild = null;
+    });
+    log(`keep awake started (${process.platform})`);
+  } catch (e) {
+    keepAwakeChild = null;
+    log(`keep awake start failed: ${e.message}`);
+  }
+}
+function stopKeepAwake() {
+  const child = keepAwakeChild;
+  keepAwakeChild = null;
+  if (!child) return;
+  try { child.stdin?.end("stop\n"); } catch {}
+  try { child.kill(); } catch {}
+}
+function start() { running = true; connect(); startAuthSyncTimer(); startKeepAwake(); }
 function stop() {
   running = false; user = "";
   clearHeartbeat();
   if (authSyncTimer) { clearInterval(authSyncTimer); authSyncTimer = null; }
+  stopKeepAwake();
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   if (ws) { try { ws.close(); } catch {} ws = null; }
   for (const ac of pendingAbort.values()) { try { ac.abort(); } catch {} }
